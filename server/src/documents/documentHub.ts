@@ -52,6 +52,14 @@ export interface DocumentUpdateEvent {
   content?: string;
 }
 
+export interface AwarenessUpdateEvent {
+  path: string;
+  connectionId?: string;
+  role?: Role;
+  added: number;
+  updated: number;
+}
+
 class DocConnection {
   alive = true;
   readonly awarenessIds = new Set<number>();
@@ -83,6 +91,8 @@ interface HubOptions {
   policy: AccessPolicy;
   /** Optional observer for replay metadata; never changes sync behavior. */
   onUpdate?: (event: DocumentUpdateEvent) => void;
+  /** Optional observer for meaningful awareness changes; never alters sync. */
+  onAwareness?: (event: AwarenessUpdateEvent) => void;
 }
 
 export class DocumentHub {
@@ -97,6 +107,7 @@ export class DocumentHub {
   private closeReason = 'Server is shutting down.';
   private readonly policy: AccessPolicy;
   private readonly onUpdate: ((event: DocumentUpdateEvent) => void) | undefined;
+  private readonly onAwareness: ((event: AwarenessUpdateEvent) => void) | undefined;
   /** Non-undefined only while the rules are being replaced. */
   private gate: FrameGate | undefined;
 
@@ -109,6 +120,7 @@ export class DocumentHub {
     this.logger = options.logger ?? console;
     this.policy = options.policy;
     this.onUpdate = options.onUpdate;
+    this.onAwareness = options.onAwareness;
   }
 
   /**
@@ -211,6 +223,15 @@ export class DocumentHub {
     return total;
   }
 
+  /** Distinct tab ids with at least one live document socket. */
+  get connectionIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const session of this.sessions.values()) {
+      for (const connectionId of session.connectionIds) ids.add(connectionId);
+    }
+    return ids;
+  }
+
   get pollingCount(): number {
     let total = 0;
     for (const session of this.sessions.values()) if (session.isPolling) total += 1;
@@ -254,6 +275,7 @@ export class DocumentHub {
       logger: this.logger,
       gate: () => this.gate,
       onUpdate: this.onUpdate,
+      onAwareness: this.onAwareness,
       onIdle: (session) => {
         if (this.sessions.get(session.relativePath) === session) {
           this.sessions.delete(session.relativePath);
@@ -283,6 +305,7 @@ interface SessionOptions {
   onIdle: (session: DocSession) => void;
   gate: () => FrameGate | undefined;
   onUpdate?: (event: DocumentUpdateEvent) => void;
+  onAwareness?: (event: AwarenessUpdateEvent) => void;
 }
 
 export class DocSession {
@@ -599,6 +622,15 @@ export class DocSession {
     return this.connections.size;
   }
 
+  /** Distinct admitted tab ids on this document. */
+  get connectionIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const connection of this.connections) {
+      if (connection.metadata.connectionId) ids.add(connection.metadata.connectionId);
+    }
+    return ids;
+  }
+
   closeSockets(code: number, reason: string): void {
     for (const connection of this.connections) {
       try {
@@ -677,6 +709,15 @@ export class DocSession {
     let source: DocConnection | undefined;
     if (origin instanceof DocConnection) {
       source = origin;
+      if (source.metadata.connectionId && (changes.added.length > 0 || changes.updated.length > 0)) {
+        this.options.onAwareness?.({
+          path: this.relativePath,
+          connectionId: source.metadata.connectionId,
+          ...(source.metadata.role ? { role: source.metadata.role } : {}),
+          added: changes.added.length,
+          updated: changes.updated.length,
+        });
+      }
       for (const id of changes.added) source.awarenessIds.add(id);
       for (const id of changes.removed) source.awarenessIds.delete(id);
     }

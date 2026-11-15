@@ -5,6 +5,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { Icon } from './Icon';
 import { currentConnectionId } from '../lib/connection';
+import { websocketProtocols } from '../lib/oidc';
 
 type TerminalStatus = 'connecting' | 'ready' | 'exited' | 'offline';
 
@@ -86,7 +87,7 @@ export function TerminalPanel({ token, roomId, rootName, onClose, onToast }: Ter
     try {
       socket = new WebSocket(
         `${protocol}//${window.location.host}/ws/terminal?cid=${encodeURIComponent(currentConnectionId())}&room=${encodeURIComponent(roomId)}`,
-        ['codepair', token],
+        websocketProtocols(token),
       );
     } catch {
       term.writeln('\r\n\x1b[31mCould not open the terminal socket.\x1b[0m');

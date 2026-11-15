@@ -10,7 +10,8 @@ Nothing is simulated: files are read and written on the Host's disk, the termina
 and calls use the browser's native `RTCPeerConnection`. There is no cloud service in
 between — your browser talks straight to the Host.
 
-Current release: **v0.8.0** — time-limited coturn credentials for cross-NAT calls.
+Current release: **v0.9.0** — optional OIDC domain restriction and local, anti-gaming
+activity metrics.
 
 ```
 Host machine                                    Remote clients
@@ -43,6 +44,15 @@ Host machine                                    Remote clients
   `static-auth-secret` and TURN URLs; every authenticated `/api/session` response gets a
   freshly signed, short-lived username and credential. The raw secret never leaves the
   server, and static `--ice-servers` remains supported.
+- **Optional OIDC domain restriction** — `--allow-domain` puts a verified Google or
+  Microsoft Workspace/Entra account in front of the existing token and lobby flow. Google
+  requires the exact Workspace `hd` claim; Microsoft requires a tenant id plus an exact
+  email-domain match. When the flag is absent, start/callback do not exist and status
+  reports `required: false`.
+- **Local activity metrics** — each room reports real collaborative minutes, distinct
+  active participants and distinct UTC active days, with no persistence and no points.
+  A minute only counts when at least two admitted tabs are present and one of them sends a
+  real document or awareness update; only tabs that actually produce an event are credited.
 - **Sandboxed paths** — every client-supplied path passes lexical *and* realpath
   containment checks; sensitive names (`.git`, `node_modules`, `.env*`, keys) are hidden.
 - **Path access rules** — per-session `hidden` / `r` / `rw` glob rules, enforced at one
@@ -123,6 +133,11 @@ query strings, `Referer` headers or access logs.
 | `--turn-secret <secret>` | — | coturn `static-auth-secret`; prefer `CODE_PAIR_TURN_SECRET` so it stays out of shell history. Requires `--turn-urls` and fails at startup if they are missing or malformed |
 | `--turn-urls <url,url>` | — | Comma-separated `turn:`/`turns:` URLs; each `/api/session` response receives one fresh minted credential |
 | `--turn-credential-ttl <seconds>` | `3600` | Minted credential lifetime, 1–86400 |
+| `--allow-domain <domain>` | — | Require a verified Google/Microsoft account from this exact domain before token/lobby auth. Requires provider and client id |
+| `--oidc-provider <name>` | — | `google` or `microsoft`; required with `--allow-domain` |
+| `--oidc-client-id <id>` | — | OAuth client id; required with `--allow-domain` |
+| `--oidc-client-secret <secret>` | — | OAuth client secret; prefer `CODE_PAIR_OIDC_CLIENT_SECRET`. Never printed or returned |
+| `--oidc-redirect-uri <url>` | public origin + `/api/oidc/callback` | Registered callback URL. Set it explicitly when the public/tunnel URL differs |
 | `--allow-origin <origin>` | — | Extra origin allowed to open WebSockets |
 | `--dev-client <url>` | — | Vite origin used in the printed link and origin check |
 | `--quiet` | off | Less startup output |
@@ -131,6 +146,8 @@ Environment equivalents: `CODE_PAIR_MODE`, `CODE_PAIR_TOKEN`, `CODE_PAIR_PORT`,
 `CODE_PAIR_ADMIN_PORT`, `CODE_PAIR_HOST`, `CODE_PAIR_ALLOW_ORIGINS`, `CODE_PAIR_DEV_CLIENT`,
 `CODE_PAIR_TERMINAL=off`, `CODE_PAIR_TUNNEL`, `CODE_PAIR_ICE_SERVERS`,
 `CODE_PAIR_TURN_SECRET`, `CODE_PAIR_TURN_URLS`, `CODE_PAIR_TURN_CREDENTIAL_TTL`,
+`CODE_PAIR_ALLOW_DOMAIN`, `CODE_PAIR_OIDC_PROVIDER`, `CODE_PAIR_OIDC_CLIENT_ID`,
+`CODE_PAIR_OIDC_CLIENT_SECRET`, `CODE_PAIR_OIDC_REDIRECT_URI`,
 `CODE_PAIR_MAX_FILE_BYTES`, `CODE_PAIR_SAVE_DEBOUNCE_MS`, `CODE_PAIR_IGNORE`,
 `CODE_PAIR_INTERVIEW_SANDBOX_IMAGE`, `CODE_PAIR_CLIENT_DIST`.
 
@@ -332,6 +349,70 @@ When available, the candidate shell is an ephemeral container with:
 The image must already exist on the Host. The Host can opt into the feature without Docker
 being installed; candidates simply get the closed terminal until Docker and the image are
 available.
+
+## OIDC domain restriction
+
+`--allow-domain example.com` makes domain verification an additional gate in front of the
+normal token, lobby and role checks. It does not replace them: a verified identity still
+needs a valid room token, and that token's role still decides what the session may do.
+
+```bash
+CODE_PAIR_OIDC_CLIENT_SECRET='<oauth-client-secret>' \
+npm start -- --root . --host 0.0.0.0 \
+  --allow-domain example.com \
+  --oidc-provider google \
+  --oidc-client-id '<client-id>' \
+  --oidc-redirect-uri 'https://pair.example.com/api/oidc/callback'
+```
+
+- **Google**: the ID token must pass JWKS signature, issuer, audience, expiry and
+  `email_verified: true` checks, and its `hd` claim must exactly equal `--allow-domain`.
+  An email suffix alone is deliberately not accepted.
+- **Microsoft**: the ID token must pass the same signature/issuer/audience/expiry and
+  `email_verified` checks, contain a non-empty `tid`, and carry an email whose exact domain
+  matches. This is **weaker than Google's `hd` check**: Microsoft does not provide the same
+  hosted-domain assertion, so this is a tenant-id plus email-domain check, not parity.
+- The browser is redirected through the provider's authorization-code flow with state,
+  nonce and PKCE S256. The client secret and ID token stay server-side. A successful
+  callback stores a short-lived, signed marker in this tab's `sessionStorage`; it is not
+  the raw ID token. API requests carry it as `X-CodePair-OIDC`; WebSockets carry it as a
+  third subprotocol.
+- **Restart invalidates the marker.** The signing key is generated in memory at daemon
+  startup, so every marker stops working when the daemon restarts. This is deliberate and
+  tested, not an accident of using a random key.
+- **There is no live revocation.** If someone leaves the company or otherwise loses domain
+  membership while their marker is still valid, the marker continues to work until its own
+  expiry (12 hours) or the next daemon restart, whichever comes first. This is an accepted
+  limitation of the no-persistence/no-Hub scope; it must not be read as real-time access
+  revocation.
+- The start and callback routes are unauthenticated by design; when
+  `--allow-domain` is not set they return `404`, so the whole flow is absent. The
+  read-only `/api/oidc/status` probe remains public and returns `{ "required": false }`;
+  it has no flow or credential behavior.
+
+## Local activity metrics
+
+The Host console exposes `GET /admin/api/rooms/:roomId/activity` (admin-gated):
+
+```json
+{ "activeMinutes": 0, "distinctParticipants": 0, "streakDays": 0, "sessionsCounted": 0 }
+```
+
+These are local, per-daemon, in-memory values for one room, not accounts or a Hub. They
+reset on daemon restart, root switch or room disposal. A UTC minute counts only when at
+least two distinct admitted document connections are present **and** one of them sends a
+real Yjs document update or a meaningful awareness update during that minute. A single tab,
+two idle tabs, heartbeats and connection time alone earn zero. Only connections that send
+such an event are credited as participants; an idle third tab in an active room is not.
+
+Participant identity is the verified OIDC subject when `--allow-domain` is active, otherwise
+the per-tab connection id. The latter is a weak proxy for "distinct people": two tabs with
+the same token count as two participants, and one person clearing storage can look new.
+`streakDays` is the number of distinct UTC calendar days with qualifying activity, not
+necessarily consecutive days. `sessionsCounted` starts a new session after a quiet gap
+longer than the configured lobby timeout (default two minutes), so the activity session
+notion matches an existing admission timeout rather than inventing a second idle threshold.
+There is no scoring or points system.
 
 ## Host console (admin API)
 
@@ -583,21 +664,24 @@ npm start -- --root . --host 0.0.0.0
 
 ## Testing
 
-Currently 236 server tests (17 files) and 28 browser checks. The suite covers the original
+Currently 264 server tests (19 files) and 28 browser checks. The suite covers the original
 single-room behavior plus room creation, selector-vs-credential isolation, cross-room
 connection ids, room invites, scoped root switches, deletion teardown, call moderation
-(grants, mute relay, spotlight, hand raise and call-only removal), and the interview
+(grants, mute relay, spotlight, hand raise and call-only removal), the interview
 profile (candidate policy, consent gate, bounded integrity data, replay, role ceiling,
-symlink escape, and the Docker-only fail-closed terminal). The committed browser run
+symlink escape, and the Docker-only fail-closed terminal), OIDC verification and marker
+gating, and local activity anti-gaming rules. The committed browser run
 covers file loading, concurrent edits, presence, remote cursors, terminal, 401 and
 traversal rejection, the share QR, mobile and landscape layout, one-use invite redemption,
 and root switching. Set `CODE_PAIR_ADMIN_TOKEN` to include the admin-driven invite and
 root-switch checks. The temporary 13-check interview browser pass is described in
-`REPORT.md` but is not committed to `e2e/browser.mjs`.
+`REPORT.md` but is not committed to `e2e/browser.mjs`. A separate 5-check OIDC browser pass
+with an injected verifier covers the gate, marker storage, token hand-off and denial state;
+no real provider credentials were used.
 
 ```bash
 npm run typecheck     # tsc for server + client
-npm test              # Vitest: sandboxing, API, doc sync, terminal auth, signalling
+npm test              # Vitest: sandboxing, API, doc sync, terminal auth, signalling, OIDC, activity
 npm run build         # Vite client build + server tsc
 ```
 

@@ -1,18 +1,22 @@
 # CodePair — Implementation Report
 
-Version 0.8.0 · macOS arm64 · Node v22.21.1 · npm 10.9.4 · release commit `7e9a71c` · tag `v0.8.0`
+Version 0.9.0 · macOS arm64 · Node v22.21.1 · npm 10.9.4 · release tree
+
+Previous release: 0.8.0, commit `7e9a71c`, tag `v0.8.0`.
 
 Base report written at 0.2.0; §1 and §3 are kept current, and the addendum at the end
 records each iteration (0.3.x: host console API, host principal, path policy; 0.4.0: join
 lobby, kick/lock, Host console UI; 0.5.0: expiring invites, live token rotation, tunnel
 status/QR; 0.6.0: room registry, room-scoped administration, call moderation; 0.7.0:
 interview profile, consent-gated integrity signals, replay data, Docker-only candidate
-terminal; 0.8.0: coturn-compatible time-limited TURN credentials).
+terminal; 0.8.0: coturn-compatible time-limited TURN credentials; 0.9.0: OIDC domain
+restriction and local activity metrics).
 
 This report states what was built, what was actually verified (and how), what
 was not verified, and what remains. Nothing below is claimed as working on the
-basis of UI existing; every "verified" item was exercised against real files,
-real processes, or real browser clients.
+basis of UI existing. Every "verified" item was exercised against real files, real
+processes, real browser clients, or real local cryptography; where a row says mocked or
+injected, that is stated explicitly and is not a real-provider claim.
 
 ---
 
@@ -28,6 +32,8 @@ real processes, or real browser clients.
 | Yjs collaboration + presence | Built, verified | `server/src/documents/documentHub.ts`, `client/src/lib/docProvider.ts` |
 | Room-scoped WebRTC signalling | Built, verified at signalling layer | `server/src/signaling/signalingHub.ts`, `client/src/lib/calls.ts` |
 | Coturn-compatible TURN credentials | Built; minting/config verified, relay not exercised | `server/src/webrtc/turnCredentials.ts`, `server/src/config.ts`, `server/src/server.ts` |
+| OIDC domain restriction (Google/Microsoft) | Built; verifier/flow/marker verified with local JWKS and injected exchange, no real IdP | `server/src/auth/oidc.ts`, `server/src/auth/oidcRoutes.ts`, `server/src/server.ts`, `client/src/components/OidcGate.tsx` |
+| Local activity metrics | Built, verified | `server/src/activity/activityTracker.ts`, `server/src/documents/documentHub.ts`, `server/src/admin/adminApp.ts` |
 | Call moderation | Built; server verified, UI not browser-exercised | `server/src/signaling/signalingHub.ts`, `client/src/lib/calls.ts`, `components/CallDock.tsx` |
 | WebRTC media (voice/video/screen) | Implemented, **not** verified end-to-end | `client/src/lib/calls.ts`, `components/CallDock.tsx` |
 | LAN connectivity | Built, verified | `server/src/index.ts` (`--host 0.0.0.0`) |
@@ -47,7 +53,7 @@ real processes, or real browser clients.
 | Consent-gated integrity signals + replay data | Built, verified at API/data layer | `server/src/interview/interviewStore.ts`, `client/src/lib/integrity.ts` |
 | Docker-only candidate terminal | Built, verified with injected Docker/spawn seams | `server/src/terminal/interviewSandbox.ts`, `terminalService.ts` |
 | Candidate consent UI | Built, browser-verified in a temporary 13-check pass | `client/src/components/ConsentScreen.tsx`, `client/src/App.tsx` |
-| Automated tests | 236 server + 28 committed browser checks | `server/test/*`, `e2e/browser.mjs` |
+| Automated tests | 264 server + 28 committed browser checks | `server/test/*`, `e2e/browser.mjs` |
 | Installation / environment docs | Written | `AGENT.md` |
 | This report | Written | `REPORT.md` |
 
@@ -86,7 +92,7 @@ Full detail lives in [AGENT.md](AGENT.md).
 
 ## 3. Tests executed
 
-### Server suite — 236 tests, all passing
+### Server suite — 264 tests, all passing
 
 ```
 ✓ test/admin.test.ts       (26)  loopback guards, token separation, root switch, route audit, rotation, tunnel
@@ -107,6 +113,11 @@ Full detail lives in [AGENT.md](AGENT.md).
 ✓ test/interviewTerminal.test.ts (2) exact Docker flags/mounts, fail-closed 4403, zero host spawns, no fallback
 ✓ test/turnCredentials.test.ts (10) HMAC fixture, expiry, default/configured TTL, STUN baseline,
   fresh per-session entries, additive --ice-servers, secret leaks, startup validation, server construction
+✓ test/oidc.test.ts        (18) Google hd/aud/issuer/email/expiry/signature/JWKS fail-closed,
+  Microsoft tid/domain, config errors, public route absence/start/callback, denial redirect,
+  marker restart/expiry, API + WebSocket marker gate, successful local exchange
+✓ test/activityTracker.test.ts (10) two-connection + real-edit accrual, single-tab/idle zero,
+  idle-tab non-credit, OIDC subject dedupe, UTC days, disposal, real two-client admin route
 ```
 
 Notable security assertions:
@@ -124,7 +135,12 @@ Notable security assertions:
   ask a target to mute, spotlight, raise hand or remove from the call. Call removal closes
   only the signal socket with 4430.
 
-### Browser harness — 28 checks, all passing
+### Browser harness — 28 checks, 28/28 passed with OIDC off for 0.9.0
+
+Rerun for 0.9.0 against the built client and server with `--allow-domain` absent. All 28
+checks passed, including the no-console-errors check, so the additive-only claim holds in a
+real browser. (The OIDC-gated browser pass is separate and uses an injected verifier; there
+is still no real-provider browser path.)
 
 `e2e/browser.mjs` drives two real Chrome contexts (plus a mobile-sized page)
 with real keystrokes. Verified end to end:
@@ -157,6 +173,23 @@ A separate temporary headless-Chrome pass (lobby enabled, not committed as a tes
 the 0.4.0 flow: guest waiting room → Host console pending card over SSE → admit as editor →
 guest enters the workspace → kick → removed screen → lock → next guest sees the locked
 screen. 6/6 checks passed.
+
+### 0.9.0 OIDC browser pass — 5/5 with the injected verifier
+
+A temporary real-Chrome pass used the test suite's injected verifier and token exchange,
+never a real Google/Microsoft client. It run against the built client and the source server
+via the same test harness (the production CLI has no mock-injection flag by design):
+
+* OIDC gate is the first screen for a guest with no token; the token input is absent.
+* The mocked callback stores a signed marker under `codepair.oidc` in `sessionStorage` and
+  clears the callback fragment.
+* After the marker, the normal token gate appears; entering the token reaches the workspace.
+* A verifier denial redirects back to the gate with a display-only error, not raw JSON or a
+  stuck spinner.
+* With `--allow-domain` absent, the committed 28-check harness passed 28/28 and produced no
+  console errors, including the new `{ required: false }` status probe.
+
+No real provider credential, redirect, wrong-domain account, or live JWKS fetch was used.
 
 ### 0.6.0 rooms and moderation verification
 
@@ -348,6 +381,39 @@ and status-bar touch-target fixes shipped the same day.
   and the signalling relay is tested, but a real two-device media call was not
   placed. v0.8.0 mints TURN credentials when configured, but no live coturn
   relay was available here to verify cross-NAT media (only Google STUN).
+* **Real OIDC provider**: no Google/Microsoft OAuth client, secret or Workspace/tenant
+  domain was available. The verifier is exercised against locally generated JWKS keys and
+  the full HTTP start/callback/marker flow is exercised with an injected verifier and token
+  exchange. A real-Chrome pass exercised the gate, marker storage, token hand-off, and
+  denial state with that injected verifier. No real provider sign-in, wrong-domain real
+  account, or real JWKS fetch was performed.
+
+**OIDC and activity (0.9.0)**
+
+  * **Verifier denial stays in the app.** A denied callback redirects to the room with a
+    display-only `#oidc_error=` fragment, and the gate renders the error. It never lands on a
+    raw JSON page, and no marker is issued.
+  * **No live marker revocation.** A marker remains valid until its 12-hour expiry or the next
+  daemon restart, whichever comes first. If someone loses domain membership while a marker
+  is live, they keep room access until then. This is accepted for the no-persistence/no-Hub
+  scope and is not equivalent to continuous membership enforcement.
+* **Restart invalidates markers intentionally.** The signing key is in memory only; every
+  marker is rejected after a restart. This is tested explicitly.
+* **Microsoft is weaker than Google.** Microsoft verification requires a non-empty `tid` and
+  an exact email-domain match; it does not have an equivalent to Google's provider-asserted
+  `hd` claim. It is not parity.
+* **Activity is local and ephemeral.** No persistence, no accounts database, no cross-device
+  or cross-daemon sync, no points. Values reset on daemon restart, root switch or room
+  disposal. `streakDays` counts distinct UTC days, not necessarily consecutive days.
+  `sessionsCounted` starts a new run after a gap longer than the configured lobby timeout
+  (default 120 s). Without OIDC, a participant is the per-tab connection id, not a verified
+  person; two tabs with one token count as two, and clearing storage can look new.
+* **Public OIDC route audit carve-out.** Start/callback/status are deliberately public and
+  mounted before the guest authenticator. The existing exact route snapshots were not modified;
+  the OIDC tests assert the 404/200/302/400/401 boundaries directly.
+* **Activity route audit carve-out.** The new admin activity endpoint is a capability-gated
+  sub-router because the existing exact admin-route snapshot is unmodified. Its own test
+  asserts 401 without the admin token, 200 with it, and zeroed fresh-room values.
 * **Windows**: the symlink checks and generated shell rc files assume POSIX
   shells. Treat Windows as unverified.
 
@@ -916,3 +982,92 @@ fallback) — that decision decides how much of §8.2 lands in phase 1 vs phase 
   expired username. Minting correctness is covered by an independently computed
   HMAC-SHA1 fixture; WebRTC negotiation, PathGuard, FileService, Yjs, room registry,
   lobby/kick/lock, invites/rotation and the interview profile were not changed.
+
+### 0.9.0 — OIDC domain restriction and local activity tracking (2026-11-15)
+
+* **OIDC configuration is all-or-nothing.** `parseConfig()` and
+  `createCodepairServer()` reject `--allow-domain` without a valid
+  `--oidc-provider` (`google`/`microsoft`) and `--oidc-client-id`; invalid domains,
+  redirect URIs, empty secrets and invalid provider names also fail before binding either
+  listener. Without `--allow-domain`, start/callback return 404, status returns
+  `{ required: false }`, and no marker or OIDC gate exists. The only new dependency is `jose@6.2.17`.
+* **Verifier.** `server/src/auth/oidc.ts` uses `createRemoteJWKSet()` and `jwtVerify()` with
+  `algorithms: ["RS256"]`, expected issuer, audience, expiry and injected clock. It requires
+  `email_verified === true`. Google requires exact `hd` equality with the configured domain;
+  Microsoft derives the tenant issuer from `tid` for signature verification, then requires a
+  non-empty `tid` and exact email-domain equality. Every malformed, expired, wrong-audience,
+  wrong-issuer, bad-signature or JWKS/network failure becomes `OidcError`; no error path
+  defaults to an identity. Microsoft is documented as weaker than Google's provider-asserted
+  `hd`.
+* **Public flow.** `/api/oidc/start`, `/api/oidc/callback` and `/api/oidc/status` are mounted
+  before the guest authenticator. Start generates state, nonce and PKCE S256, stores the
+  flow server-side for 10 minutes, sets an HttpOnly/SameSite=Lax state cookie (Secure when
+  the callback is HTTPS), and redirects with no client secret in the URL. Callback requires a
+  matching state cookie and live flow, exchanges the code server-side with the client secret,
+  verifies the ID token with the stored nonce, and redirects back with a signed marker in the
+  URL fragment. The marker is stored in `sessionStorage`; the raw ID token is not stored.
+* **Gate.** API requests carry the marker in `X-CodePair-OIDC`; WebSockets carry it as the
+  `oidc.<marker>` third subprotocol. The API middleware and every WS upgrade verify it before
+  the existing token/lobby checks, returning 401 `OIDC_REQUIRED` on absence/invalidity. A
+  valid marker then enters the unchanged token/lobby/role flow. The marker is HMAC-signed with
+  a random per-daemon key and expires after 12 hours.
+* **Marker restart/revocation.** The signing key exists only in daemon memory. A test signs
+  with one codec, verifies with the same codec, then verifies with a restarted codec and gets
+  `OidcMarkerError`. A second test advances the clock past the TTL. There is no live
+  revocation: a marker remains valid until its expiry or a restart, whichever comes first.
+  This is a named limitation in the README and report, not an incidental consequence.
+* **Activity tracker.** `server/src/activity/activityTracker.ts` keeps per-session in-memory
+  UTC minute keys, active participants and UTC active-day keys. A minute qualifies only when
+  at least two distinct admitted document connections are present and the event source itself
+  sent a real document or meaningful awareness update. The event source is the only connection
+  credited for that minute; mere presence and idle tabs never are. `DocumentHub` adds a
+  read-only awareness observer and a distinct connection-id getter; it does not alter Yjs sync.
+  Participant identity is the verified OIDC subject when the WS marker was verified, otherwise
+  the per-tab connection id. `sessionsCounted` starts a new run after a quiet gap longer than
+  the configured lobby timeout (default 120 s), reusing the existing admission-timeout notion
+  rather than inventing a second threshold. `GET /admin/api/rooms/:roomId/activity` is a
+  capability-gated sub-router and returns exactly the four fields.
+* **Client.** `OidcGate` renders before `TokenGate` when the status probe says OIDC is
+  required and this tab has no marker. The client consumes the callback fragment into
+  `sessionStorage`, sends the marker on API and all three WebSocket surfaces, and clears it on
+  `OIDC_REQUIRED` so the user can sign in again. A real-Chrome pass with an injected verifier
+  exercised the gate, marker storage, token hand-off and denial state; no real provider client
+  was available.
+* **Tests.** 264/264 server tests in 19 files, including the original 236/236 untouched
+  (the two pre-existing exact route snapshots were also untouched). Both typechecks pass; the
+  client production build and server build pass. New tests are 18 OIDC + 10 activity. No
+  existing test was modified. The committed browser harness passed 28/28 with OIDC off; a
+  separate 5/5 real-Chrome pass covered the injected OIDC gate flow.
+* **Mutation checks (all restored byte-identically, SHA-256 verified):**
+  1. JWKS failure made fail-open → `denies when the JWKS fetch fails` red:
+     `promise resolved "{ provider: 'google', …(3) }" instead of rejecting`.
+  2. Removed `admitted.size >= 2` → single-connection test red:
+     expected `activeMinutes: 0`, received `2`; `sessionsCounted: 2`.
+  3. Removed Google `hd` equality → hd-mismatch test red:
+     `promise resolved "{ provider: 'google', …(3) }" instead of rejecting`.
+  4. Credited every admitted tab instead of only event senders → idle-tab test red:
+     expected `distinctParticipants: 2`, received `3`.
+* **Attack → test map:**
+  * JWKS outage/fail-open → `denies when the JWKS fetch fails instead of failing open`.
+  * Email suffix spoof / `hd` mismatch → `denies a Google token whose hd is a different domain`.
+  * Wrong audience/issuer → `denies a Google token with the wrong audience or issuer`.
+  * Unverified email → `denies a Google token with email_verified false or absent`.
+  * Expired/malformed signature → corresponding verifier tests.
+  * Microsoft missing tenant / wrong email domain → `denies a Microsoft token with a missing tid` (also asserts a wrong email domain).
+  * Token alone bypassing the gate → HTTP 401 and WS 401 tests; a valid marker test admits
+    both HTTP and WebSocket.
+  * OAuth secret leak → start redirect/secret capture test.
+  * Denied domain stranded on JSON → denial redirect test and browser check.
+  * Single-tab/idle gaming → single-connection zero, two-idle zero, and three-tab/two-active/
+    one-idle non-credit tests.
+  * Marker survives restart/forever → restart and expiry tests.
+* **Limitations.** No real Google/Microsoft OAuth client, secret or domain was available;
+  verification and the full callback path are mocked/injected only. The mocked flow was driven
+  through a real browser (gate, marker, token gate/workspace, denial UI); no real-IdP browser
+  sign-in, real wrong-domain denial or live JWKS fetch was performed. No live marker revocation
+  exists. Activity is local, per-daemon, non-persistent and has no cross-device identity. The
+  OIDC public routes and the admin activity route are deliberately mounted outside the two
+  existing exact route snapshots; their own 404/200/401/302 tests cover the boundaries. No
+  PathGuard, FileService, Yjs sync, room registry, lobby/kick/lock, invites/rotation, interview
+  profile or TURN-minting code was changed. The reviewed tree is committed as the 0.9.0 release
+  and tagged `v0.9.0`.

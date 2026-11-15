@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseConfig, type ServerConfig } from '../../src/config.js';
 import { createCodepairServer, type CodepairServer } from '../../src/server.js';
+import type { OidcMarkerCodec, OidcVerifier } from '../../src/auth/oidc.js';
+import type { OidcTokenExchange } from '../../src/auth/oidcRoutes.js';
 import type { Authenticator } from '../../src/security/auth.js';
 import type { TunnelStatus } from '../../src/tunnelStatus.js';
 import type { InterviewSandboxStatus } from '../../src/terminal/interviewSandbox.js';
@@ -65,6 +67,10 @@ export async function startTestServer(
     /** Test seams for the two terminal spawn paths. */
     terminalSpawn?: TerminalSpawn;
     sandboxSpawn?: TerminalSpawn;
+    /** Test seams for the local OIDC flow. */
+    oidcVerifier?: OidcVerifier;
+    oidcMarkerCodec?: OidcMarkerCodec;
+    oidcExchange?: OidcTokenExchange;
     /** Interface the guest listener binds to. Defaults to loopback. */
     bindHost?: string;
     /**
@@ -121,6 +127,9 @@ export async function startTestServer(
     ...(options.sandboxProbe ? { sandboxProbe: options.sandboxProbe } : {}),
     ...(options.terminalSpawn ? { terminalSpawn: options.terminalSpawn } : {}),
     ...(options.sandboxSpawn ? { sandboxSpawn: options.sandboxSpawn } : {}),
+    ...(options.oidcVerifier ? { oidcVerifier: options.oidcVerifier } : {}),
+    ...(options.oidcMarkerCodec ? { oidcMarkerCodec: options.oidcMarkerCodec } : {}),
+    ...(options.oidcExchange ? { oidcExchange: options.oidcExchange } : {}),
   });
   const { port, adminPort } = await server.start(0, options.bindHost ?? '127.0.0.1');
   const baseUrl = `http://127.0.0.1:${port}`;

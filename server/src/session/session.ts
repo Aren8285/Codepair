@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ActivityTracker } from '../activity/activityTracker.js';
 import { DocumentHub } from '../documents/documentHub.js';
 import { FileService } from '../files/fileService.js';
 import { AccessFileService } from '../files/policyFileService.js';
@@ -24,6 +25,8 @@ export interface Session {
   readonly pathGuard: PathGuard;
   readonly files: FileService;
   readonly documents: DocumentHub;
+  /** Local, in-memory activity metrics for this room/session. */
+  readonly activity: ActivityTracker;
   readonly terminals: TerminalService;
   /** Host rule list plus the built-in secret defaults; per session, in memory. */
   readonly policy: AccessPolicy;
@@ -66,6 +69,10 @@ export interface SessionOptions {
   /** Test seams for the terminal paths. */
   terminalSpawn?: TerminalSpawn;
   sandboxSpawn?: TerminalSpawn;
+  /** Maps a connection to its verified OIDC subject when available. */
+  activityParticipantFor?: (connectionId: string) => string | undefined;
+  /** Quiet period that ends an activity session; defaults to the lobby timeout. */
+  activitySessionGapMs?: number;
 }
 
 /** Construct a session from a directory that already exists. */
@@ -78,10 +85,23 @@ export function createSession(root: string, options: SessionOptions): Session {
   const policy = new AccessPolicy();
   policy.setRules(options.hostRules ?? [], options.confirmUnhide === true);
   const interview = new InterviewStore({ roomId: options.interviewRoomId });
+  const activity = new ActivityTracker({
+    admittedConnections: () => documents.connectionIds,
+    participantIdFor: options.activityParticipantFor,
+    ...(options.activitySessionGapMs !== undefined
+      ? { sessionGapMs: options.activitySessionGapMs }
+      : {}),
+  });
   const documents = new DocumentHub(files, {
     saveDebounceMs: options.saveDebounceMs,
     policy,
     onUpdate: (event) => {
+      if (event.connectionId) {
+        activity.recordDocumentUpdate(
+          event.connectionId,
+          options.activityParticipantFor?.(event.connectionId),
+        );
+      }
       if (event.origin !== 'candidate' || !event.connectionId) return;
       if (!interview.hasConsent(event.connectionId)) return;
       interview.noteUpdate({
@@ -92,6 +112,13 @@ export function createSession(root: string, options: SessionOptions): Session {
         origin: 'candidate',
       });
       if (event.content !== undefined) interview.captureSnapshot(event.path, event.content);
+    },
+    onAwareness: (event) => {
+      if (!event.connectionId) return;
+      activity.recordAwarenessUpdate(
+        event.connectionId,
+        options.activityParticipantFor?.(event.connectionId),
+      );
     },
   });
   const terminals = new TerminalService(pathGuard, {
@@ -116,6 +143,7 @@ export function createSession(root: string, options: SessionOptions): Session {
     pathGuard,
     files,
     documents,
+    activity,
     terminals,
     policy,
     lobby,

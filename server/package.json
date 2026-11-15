@@ -1,6 +1,6 @@
 {
   "name": "@codepair/server",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "express": "^4.21.2",
+    "jose": "^6.2.17",
     "lib0": "^0.2.99",
     "node-pty": "^1.0.0",
     "ws": "^8.18.0",

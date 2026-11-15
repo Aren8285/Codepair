@@ -5,7 +5,16 @@ import os from 'node:os';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createAdminApp } from './admin/adminApp.js';
-import { ConfigError, assertTurnConfig, generateToken, terminalBypassesRules, type ServerConfig } from './config.js';
+import { createOidcMarkerCodec, createOidcVerifier, type OidcIdentity, type OidcMarkerCodec, type OidcVerifier } from './auth/oidc.js';
+import { createOidcRouter, type OidcTokenExchange } from './auth/oidcRoutes.js';
+import {
+  ConfigError,
+  assertOidcConfig,
+  assertTurnConfig,
+  generateToken,
+  terminalBypassesRules,
+  type ServerConfig,
+} from './config.js';
 import { AppError, badRequest, unauthorized, toErrorPayload } from './errors.js';
 import { mintTurnCredential } from './webrtc/turnCredentials.js';
 import { DEFAULT_IGNORED } from './files/fileService.js';
@@ -25,6 +34,7 @@ import {
   createAuthenticator,
   extractHost,
   isOriginAllowed,
+  oidcMarkerFromWebSocketHeader,
   tokenFromAuthorizationHeader,
   tokenFromWebSocketHeader,
   type Authenticator,
@@ -49,12 +59,14 @@ import {
 export { CAPABILITY_GATE, requireCap };
 export type { CapabilityGate } from './security/gate.js';
 
-export const SERVER_VERSION = '0.8.0';
+export const SERVER_VERSION = '0.9.0';
 
 declare global {
   namespace Express {
     interface Request {
       room?: Room;
+      /** Set only after a valid OIDC marker on an OIDC-gated daemon. */
+      oidc?: OidcIdentity;
     }
   }
 }
@@ -99,6 +111,10 @@ export interface CreateServerOptions {
   /** Test seams for the normal and candidate terminal spawn paths. */
   terminalSpawn?: TerminalSpawn;
   sandboxSpawn?: TerminalSpawn;
+  /** Test seams for local OIDC flow tests; production builds its own. */
+  oidcVerifier?: OidcVerifier;
+  oidcMarkerCodec?: OidcMarkerCodec;
+  oidcExchange?: OidcTokenExchange;
 }
 
 export async function createCodepairServer(
@@ -107,7 +123,12 @@ export async function createCodepairServer(
 ): Promise<CodepairServer> {
   // Eager startup validation for programmatic callers that bypass parseConfig.
   assertTurnConfig(config);
+  assertOidcConfig(config);
   const startedAt = Date.now();
+  const oidcEnabled = config.allowDomain !== undefined;
+  // Connection ids are daemon-unique; the map lets the activity tracker credit
+  // the verified OIDC subject instead of the per-tab connection id.
+  const oidcParticipants = new Map<string, string>();
 
   const ignored = new Set(DEFAULT_IGNORED);
   for (const name of (process.env.CODE_PAIR_IGNORE ?? '').split(',').map((value) => value.trim()).filter(Boolean)) {
@@ -185,6 +206,8 @@ export async function createCodepairServer(
       interviewSandbox,
       terminalSpawn: options.terminalSpawn,
       sandboxSpawn: options.sandboxSpawn,
+      activityParticipantFor: (connectionId) => oidcParticipants.get(connectionId),
+      activitySessionGapMs: config.lobbyTimeoutMs,
     },
     broadcastLobby,
   );
@@ -201,6 +224,16 @@ export async function createCodepairServer(
     const formatted = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
     return `http://${formatted}:${boundPort}`;
   };
+
+  const oidcMarkerCodec = options.oidcMarkerCodec ?? createOidcMarkerCodec();
+  const oidcVerifier = oidcEnabled
+    ? options.oidcVerifier ??
+      createOidcVerifier({
+        provider: config.oidcProvider!,
+        allowedDomain: config.allowDomain!,
+        clientId: config.oidcClientId!,
+      })
+    : undefined;
 
   // The Host console gets its own authenticator, built from one grant, and that
   // instance is passed only to the admin app. Guest grants are never registered
@@ -233,6 +266,38 @@ export async function createCodepairServer(
     response.json({ ok: true, version: SERVER_VERSION });
   });
 
+  // Public OIDC surface. Mounted as a sub-app before the room selector, so it
+  // stays usable without a token. When the gate is off, every path under this
+  // prefix is a 404, exactly as if the feature did not exist.
+  if (oidcEnabled) {
+    app.use(
+      '/api/oidc',
+      createOidcRouter({
+        config,
+        verifier: oidcVerifier!,
+        markerCodec: oidcMarkerCodec,
+        guestOrigin,
+        ...(options.oidcExchange ? { exchange: options.oidcExchange } : {}),
+      }),
+    );
+  } else {
+    // A capability probe, not an OIDC flow: keep it 200 so an OIDC-off client
+    // does not log a spurious 404 in the browser console. It is middleware,
+    // not an Express route, so the existing exact API route audit stays intact.
+    // Start and callback remain absent below.
+    app.use('/api/oidc/status', (request, response, next) => {
+      if (request.method !== 'GET') {
+        next();
+        return;
+      }
+      response.setHeader('Cache-Control', 'no-store');
+      response.json({ required: false });
+    });
+    app.use('/api/oidc', (_request, response) => {
+      response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Not found.' } });
+    });
+  }
+
   // The room selector is resolved once per request. It chooses which token
   // store authenticates the request; it is not itself a credential.
   app.use('/api', (request, _response, next) => {
@@ -262,6 +327,26 @@ export async function createCodepairServer(
       next(error);
     }
   });
+
+  // The domain gate is additive: it runs before token authentication on every
+  // room API and WebSocket, but never replaces the token/lobby/role checks.
+  if (oidcEnabled) {
+    app.use('/api', (request, response, next) => {
+      const raw = request.headers['x-codepair-oidc'];
+      const marker = Array.isArray(raw) ? raw[0] : raw;
+      if (!marker) {
+        next(oidcRequired());
+        return;
+      }
+      oidcMarkerCodec
+        .verify(marker)
+        .then((identity) => {
+          request.oidc = identity;
+          next();
+        })
+        .catch(() => next(oidcRequired()));
+    });
+  }
 
   // Tagged so the route-audit test can prove every `/api` route still sits
   // behind authentication.
@@ -573,7 +658,7 @@ export async function createCodepairServer(
     handleProtocols: () => WS_PROTOCOL,
   });
 
-  httpServer.on('upgrade', (request, socket, head) => {
+  httpServer.on('upgrade', async (request, socket, head) => {
     socket.on('error', () => socket.destroy());
 
     let url: URL;
@@ -589,6 +674,21 @@ export async function createCodepairServer(
     if (!room) {
       rejectUpgrade(socket, 404, 'Not Found', 'Unknown room.');
       return;
+    }
+
+    let upgradeOidcIdentity: OidcIdentity | undefined;
+    if (oidcEnabled) {
+      const marker = oidcMarkerFromWebSocketHeader(request.headers['sec-websocket-protocol']);
+      if (!marker) {
+        rejectUpgrade(socket, 401, 'Unauthorized', 'Domain verification is required.');
+        return;
+      }
+      try {
+        upgradeOidcIdentity = await oidcMarkerCodec.verify(marker);
+      } catch {
+        rejectUpgrade(socket, 401, 'Unauthorized', 'Domain verification is required.');
+        return;
+      }
     }
 
     // Authenticate against the selected room's token store. The room selector is
@@ -638,6 +738,9 @@ export async function createCodepairServer(
         rejectUpgrade(socket, 403, 'Forbidden', 'That connection id belongs to a different room.');
         return;
       }
+      // The activity tracker credits the verified subject when OIDC is on;
+      // without OIDC the tracker falls back to the per-tab connection id.
+      if (upgradeOidcIdentity) oidcParticipants.set(upgradeConnectionId, upgradeOidcIdentity.subject);
     }
 
     if (url.pathname === '/ws/doc') {
@@ -924,6 +1027,10 @@ function effectivePrincipal(
 }
 
 /** HTTP refusal for a connection that may not touch the file API yet. */
+function oidcRequired(): AppError {
+  return new AppError(401, 'OIDC_REQUIRED', 'Sign in with the configured identity provider first.');
+}
+
 function lobbyError(status: LobbyStatus): AppError {
   switch (status.state) {
     case 'denied':

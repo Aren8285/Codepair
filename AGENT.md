@@ -10,8 +10,9 @@ Nothing is simulated: files are read and written on the Host's disk, the termina
 is a `node-pty` shell process, collaboration is a real Yjs CRDT over authenticated
 WebSockets, and calls use the browser's native `RTCPeerConnection`.
 
-Current release: **v0.8.0** (tag `v0.8.0`) adds coturn-compatible time-limited TURN
-credentials; the existing STUN/static `--ice-servers` configuration is unchanged.
+Current release: **v0.9.0** adds optional OIDC domain restriction (Google/Microsoft)
+and local, in-memory per-room activity metrics. The existing token, lobby, role,
+TURN and room semantics are unchanged; OIDC is an additional gate in front of them.
 
 ```
 Host machine                                    Remote clients
@@ -31,7 +32,10 @@ Host machine                                    Remote clients
 | --- | --- |
 | `server/src/index.ts` | CLI entry point, tunnel lifecycle, signals (banner lives in `banner.ts`) |
 | `server/src/banner.ts` | `buildBanner()`: startup banner, terminal-bypass warning, LAN/tunnel links |
-| `server/src/config.ts` | Flag/env parsing, token and room-id generation, ICE/TURN config, eager TURN validation |
+| `server/src/config.ts` | Flag/env parsing, token and room-id generation, ICE/TURN config, eager TURN/OIDC validation |
+| `server/src/auth/oidc.ts` | OIDC provider metadata, jose JWKS verification, signed per-daemon marker codec |
+| `server/src/auth/oidcRoutes.ts` | Public start/callback/status router, state/nonce/PKCE flow, server-side code exchange |
+| `server/src/activity/activityTracker.ts` | Local per-room activity minutes, active participants, UTC active days and session runs |
 | `server/src/server.ts` | Express app, all HTTP routes, WebSocket upgrade routing |
 | `server/src/security/auth.ts` | Constant-time token compare, bearer header, WS subprotocol, origin check |
 | `server/src/security/pathGuard.ts` | Lexical **and** realpath containment for every path |
@@ -66,7 +70,7 @@ Host machine                                    Remote clients
 | `client/src/host/*`, `client/host.html` | Host console UI: separate Vite entry, responsive page-level control room served only by the admin listener |
 | `client/src/lib/calls.ts` | Peer mesh, media state, screen share, moderation actions and "muted by host" handling |
 | `client/src/components/*` | IDE chrome: TopBar, FileTree, EditorPane, TerminalPanel, CallDock, dialogs |
-| `server/test/*` | 236 Vitest tests: sandboxing, policy, API, admin, capabilities, lobby, invites, rooms, doc sync, terminal, signalling, interview safety and TURN credentials |
+| `server/test/*` | 264 Vitest tests: sandboxing, policy, API, admin, capabilities, lobby, invites, rooms, doc sync, terminal, signalling, interview safety, TURN credentials, OIDC and activity tracking |
 | `REPORT.md` | Final implementation report: verified features, tests, limitations, remaining work |
 | `e2e/browser.mjs` | Two-client headless-Chrome test of the real UI |
 
@@ -350,11 +354,37 @@ optional decider. It can add refusals on top of `PathGuard`, never remove one.
 | `DELETE /admin/api/rooms/:roomId` | close a non-default room; sockets close `4412` |
 | `GET /admin/api/rooms/:roomId/events?token=` | room-scoped SSE |
 | `POST /admin/api/rooms/:roomId/moderators` | grant `call.moderate` to a live signal connection |
+| `GET /admin/api/rooms/:roomId/activity` | `{ activeMinutes, distinctParticipants, streakDays, sessionsCounted }`; local and in-memory |
 | `GET /host` | the console UI (admin listener only; 404 on the guest port) |
 
 State, policy, lobby, kick, invites, token rotation and root-switch routes also exist under
 `/admin/api/rooms/:roomId/…`; moderator grants are room-scoped only. Room
 creation/management is API-only; the console UI still drives the default room.
+
+## OIDC and local activity (0.9.0)
+
+`--allow-domain` requires `--oidc-provider google|microsoft` and `--oidc-client-id`; startup
+fails otherwise. The public `/api/oidc/start`, `/api/oidc/callback` and `/api/oidc/status`
+paths are mounted before the guest API authenticator and return 404 when the flag is absent.
+The server verifies ID tokens through jose's remote JWKS, issuer, audience, expiry,
+`email_verified: true`, then Google's exact `hd` or Microsoft's non-empty `tid` plus exact
+email domain. The exchange uses state, nonce and PKCE S256; the client secret and raw ID
+token never reach browser storage. A successful callback redirects with a signed 12-hour
+marker in the URL fragment, which the client stores in `sessionStorage` and sends as
+`X-CodePair-OIDC` (HTTP) or a third WebSocket subprotocol. The marker key is generated in
+daemon memory: restart rejects all old markers. There is **no live revocation**; a marker
+remains valid until expiry or restart, so it is not a real-time membership check.
+Microsoft's check is tenant id plus email domain, weaker than Google's provider-asserted
+`hd`, and is documented as such.
+
+Activity is per `Session` (therefore per room/root) and entirely in memory. `DocumentHub`
+adds a read-only awareness observer; the tracker credits a UTC minute only when at least two
+distinct admitted document connections are present and the event source itself sent a real
+document/awareness update. It never credits merely-connected tabs. Participant identity is
+the verified OIDC subject when available, otherwise the per-tab connection id. `streakDays`
+is a set of UTC days, not necessarily consecutive; `sessionsCounted` starts a new run after
+a gap longer than the configured lobby timeout (default 120 s). Room disposal/root switch
+discards the tracker with the session; nothing is written to disk.
 
 Roots that are the filesystem root, the home directory (or its parents), `~/.ssh`,
 `~/.aws`, `~/.gnupg`, `~/.config` are refused; system directories need `confirmBroad`.
@@ -474,7 +504,7 @@ Startup fails with `ConfigError` when `--turn-secret` is present without a valid
 
 ```bash
 npm run typecheck     # tsc for server + client
-npm test              # Vitest: 236 tests — sandbox, policy, API, admin, lobby, invites, rooms, moderation, interview, doc sync, terminal, TURN
+npm test              # Vitest: 264 tests — sandbox, policy, API, admin, lobby, invites, rooms, moderation, interview, doc sync, terminal, TURN, OIDC, activity
 npm run build         # Vite client build + tsup server bundle
 npm run dev           # tsx watch server + Vite client
 ```

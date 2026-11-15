@@ -12,6 +12,13 @@ import {
 import { baseName, languageForPath, parentDirectory } from './lib/language';
 import { clearInviteHash, clearStoredToken, inviteFromHash, loadToken, roomFromPath, storeToken } from './lib/token';
 import { rotateConnectionId } from './lib/connection';
+import {
+  clearOidcMarker,
+  fetchOidcStatus,
+  loadOidcCallbackError,
+  loadOidcMarker,
+  type OidcStatus,
+} from './lib/oidc';
 import { currentPresence } from './lib/presence';
 import { exportEditorFile } from './lib/download';
 import { CallManager } from './lib/calls';
@@ -26,6 +33,7 @@ import { Welcome } from './components/Welcome';
 import { TerminalPanel } from './components/TerminalPanel';
 import { StatusBar } from './components/StatusBar';
 import { TokenGate } from './components/TokenGate';
+import { OidcGate } from './components/OidcGate';
 import { LobbyScreen, type LobbyGateView } from './components/LobbyScreen';
 import { ConsentScreen } from './components/ConsentScreen';
 import { CallDock } from './components/CallDock';
@@ -79,6 +87,11 @@ export function App() {
   const [inviteError, setInviteError] = useState('');
   const [inviteAttempt, setInviteAttempt] = useState(0);
   const [token, setToken] = useState<string | null>(() => (inviteFromHash() ? null : loadToken()));
+  const [oidcMarker, setOidcMarker] = useState<string | null>(() => loadOidcMarker());
+  const [oidcStatus, setOidcStatus] = useState<OidcStatus | null>(null);
+  const [oidcCheck, setOidcCheck] = useState<'checking' | 'ready' | 'error'>('checking');
+  const [oidcCheckAttempt, setOidcCheckAttempt] = useState(0);
+  const [oidcError, setOidcError] = useState(() => loadOidcCallbackError() ?? '');
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionState, setSessionState] = useState<SessionState>('idle');
   const [sessionError, setSessionError] = useState('');
@@ -90,6 +103,30 @@ export function App() {
     () => (token ? new ApiClient(token, routeRoom ?? undefined) : null),
     [token, routeRoom],
   );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setOidcCheck('checking');
+    fetchOidcStatus(controller.signal)
+      .then((status) => {
+        if (controller.signal.aborted) return;
+        setOidcStatus(status);
+        setOidcCheck('ready');
+        setOidcError('');
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setOidcCheck('error');
+        setOidcError(error instanceof Error ? error.message : 'Could not check the sign-in requirement.');
+      });
+    return () => controller.abort();
+  }, [oidcCheckAttempt]);
+
+  const requireFreshOidcMarker = useCallback(() => {
+    clearOidcMarker();
+    setOidcMarker(null);
+    setOidcError('Your domain verification expired. Sign in again to continue.');
+  }, []);
 
   useEffect(() => {
     if (!inviteId) return;
@@ -156,6 +193,12 @@ export function App() {
         default:
           break;
       }
+      if (error.code === 'OIDC_REQUIRED') {
+        requireFreshOidcMarker();
+        setSession(null);
+        setSessionState('idle');
+        return;
+      }
       if (error.status === 401) {
         clearStoredToken();
         setToken(null);
@@ -167,7 +210,7 @@ export function App() {
     }
     setLobbyView('checking');
     setLobbyMessage(describeApiError(error));
-  }, []);
+  }, [requireFreshOidcMarker]);
 
   useEffect(() => {
     if (!api || !session || sessionState !== 'ready') return;
@@ -247,6 +290,12 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.code === 'OIDC_REQUIRED') {
+          requireFreshOidcMarker();
+          setSession(null);
+          setSessionState('idle');
+          return;
+        }
         if (error instanceof ApiError && error.status === 401) {
           clearStoredToken();
           setToken(null);
@@ -260,7 +309,7 @@ export function App() {
         setSessionError(describeApiError(error));
       });
     return () => controller.abort();
-  }, [api, token, retryKey]);
+  }, [api, token, retryKey, requireFreshOidcMarker]);
 
   const connect = (nextToken: string) => {
     storeToken(nextToken);
@@ -277,6 +326,34 @@ export function App() {
     setRouteRoom(null);
     window.history.replaceState(null, '', '/');
   }, []);
+
+  if (oidcCheck === 'checking') {
+    return <BootScreen />;
+  }
+
+  if (oidcCheck === 'error') {
+    return (
+      <ErrorScreen
+        message={`Could not check whether this room requires domain sign-in. ${oidcError}`}
+        onRetry={() => setOidcCheckAttempt((value) => value + 1)}
+        onReset={lock}
+      />
+    );
+  }
+
+  if (oidcStatus?.required && !oidcMarker) {
+    return (
+      <OidcGate
+        provider={oidcStatus.provider ?? 'google'}
+        domain={oidcStatus.domain}
+        error={oidcError || undefined}
+        onSignIn={() => {
+          const next = `${window.location.pathname}${window.location.search}`;
+          window.location.assign(`/api/oidc/start?next=${encodeURIComponent(next)}`);
+        }}
+      />
+    );
+  }
 
   if (inviteState === 'redeeming') {
     return <BootScreen />;

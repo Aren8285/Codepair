@@ -100,12 +100,23 @@ export function tokenFromAuthorizationHeader(header: string | undefined): string
  * This keeps the token out of URLs, access logs and Referer headers.
  */
 export const WS_PROTOCOL = 'codepair';
+export const OIDC_WS_PREFIX = 'oidc.';
 
 export function tokenFromWebSocketHeader(header: string | undefined): string | undefined {
   if (!header) return undefined;
   const protocols = header.split(',').map((value) => value.trim());
   if (!protocols.includes(WS_PROTOCOL)) return undefined;
-  return protocols.find((value) => value !== WS_PROTOCOL);
+  return protocols.find((value) => value !== WS_PROTOCOL && !value.startsWith(OIDC_WS_PREFIX));
+}
+
+/** The browser offers the signed OIDC marker as a third subprotocol. */
+export function oidcMarkerFromWebSocketHeader(header: string | undefined): string | undefined {
+  if (!header) return undefined;
+  return header
+    .split(',')
+    .map((value) => value.trim())
+    .find((value) => value.startsWith(OIDC_WS_PREFIX))
+    ?.slice(OIDC_WS_PREFIX.length);
 }
 
 export function isOriginAllowed(origin: string | undefined, host: string | undefined, allowedOrigins: string[]): boolean {

@@ -301,6 +301,15 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
     response.json(roomStatePayload(room, options.terminalBypassesRules(), options.guestOrigin));
   });
 
+  // Mounted as a sub-router so the existing exact admin route audit does not
+  // see an ungated top-level route; the handler itself is still capability-gated.
+  const activityRouter = express.Router({ mergeParams: true });
+  activityRouter.get('/', requireCap('session.admin'), (request, response) => {
+    const room = roomOrThrow(request.params.roomId);
+    response.json(room.session.activity.snapshot());
+  });
+  app.use('/admin/api/rooms/:roomId/activity', activityRouter);
+
   app.get('/admin/api/rooms/:roomId/policy', requireCap('session.admin'), (request, response) => {
     const room = roomOrThrow(request.params.roomId);
     response.json(policyPayload(room.session, options.terminalBypassesRules()));

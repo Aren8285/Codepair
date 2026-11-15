@@ -1,4 +1,5 @@
 import { currentConnectionId } from './connection';
+import { currentOidcMarker } from './oidc';
 
 export type AccessMode = 'read-only' | 'read-write';
 
@@ -253,6 +254,7 @@ export class ApiClient {
 
   private async request<T>(route: string, init: RequestInit = {}): Promise<T> {
     let response: Response;
+    const oidcMarker = currentOidcMarker();
     try {
       response = await fetch(route, {
         ...init,
@@ -264,6 +266,8 @@ export class ApiClient {
           ...(this.roomId ? { 'X-CodePair-Room': this.roomId } : {}),
           // One id per tab: the Host's admission (and its seat) is keyed on it.
           'X-CodePair-Connection': currentConnectionId(),
+          // Signed domain-verification marker. It is not the provider ID token.
+          ...(oidcMarker ? { 'X-CodePair-OIDC': oidcMarker } : {}),
           ...(init.headers ?? {}),
         },
       });
@@ -310,6 +314,8 @@ export function describeApiError(error: unknown): string {
         return error.message;
       case 'UNAUTHORIZED':
         return 'Your access token was rejected. Reconnect with a valid link.';
+      case 'OIDC_REQUIRED':
+        return 'Sign in with the required identity provider before opening this room.';
       case 'ROOM_NOT_FOUND':
         return 'That room is no longer open on this host.';
       case 'ROOM_MISMATCH':

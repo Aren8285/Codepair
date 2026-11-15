@@ -4,6 +4,7 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import { currentConnectionId } from './connection';
+import { websocketProtocols } from './oidc';
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
@@ -118,7 +119,7 @@ export class DocProvider {
 
     let socket: WebSocket;
     try {
-      socket = new WebSocket(url, ['codepair', this.options.token]);
+      socket = new WebSocket(url, websocketProtocols(this.options.token));
     } catch {
       this.scheduleReconnect();
       return;

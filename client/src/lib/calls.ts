@@ -1,5 +1,6 @@
 import type { IceServer } from './api';
 import { currentConnectionId } from './connection';
+import { websocketProtocols } from './oidc';
 
 export type CallStatus = 'idle' | 'connecting' | 'active' | 'reconnecting' | 'error';
 
@@ -278,7 +279,7 @@ export class CallManager {
     const url = `${protocol}//${window.location.host}/ws/signal?room=${encodeURIComponent(this.options.roomId)}&cid=${encodeURIComponent(currentConnectionId())}`;
     let socket: WebSocket;
     try {
-      socket = new WebSocket(url, ['codepair', this.options.token]);
+      socket = new WebSocket(url, websocketProtocols(this.options.token));
     } catch {
       this.scheduleReconnect();
       return;

@@ -7,6 +7,7 @@ import {
   rulesUnhideDefaults,
   type Rule,
 } from './security/accessPolicy.js';
+import type { OidcProvider } from './auth/oidc.js';
 import type { TokenGrant } from './security/auth.js';
 import { capabilitiesForRole, type Role } from './security/principal.js';
 
@@ -19,7 +20,18 @@ export interface IceServerConfig {
   credential?: string;
 }
 
-export interface ServerConfig {
+export interface OidcSettings {
+  /** When set, guests must complete OIDC verification for this domain before token/lobby auth. */
+  allowDomain?: string;
+  oidcProvider?: OidcProvider;
+  oidcClientId?: string;
+  /** Server-only OAuth client secret; never send or log this. */
+  oidcClientSecret?: string;
+  /** Registered callback URL; defaults to the configured/public origin plus /api/oidc/callback. */
+  oidcRedirectUri?: string;
+}
+
+export interface ServerConfig extends OidcSettings {
   /** Absolute path of the shared directory. */
   root: string;
   host: string;
@@ -70,6 +82,41 @@ export class ConfigError extends Error {
 
 const DEFAULT_PORT = 7420;
 const MAX_TOKEN_BYTES = 512;
+const DOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+
+/**
+ * Validate the all-or-nothing OIDC gate before either listener binds. Keeping
+ * this separate lets programmatic callers enforce the same rules as the CLI.
+ */
+export function assertOidcConfig(settings: OidcSettings): void {
+  if (settings.oidcProvider !== undefined && settings.oidcProvider !== 'google' && settings.oidcProvider !== 'microsoft') {
+    throw new ConfigError('--oidc-provider must be "google" or "microsoft".');
+  }
+  if (settings.oidcClientSecret !== undefined && settings.oidcClientSecret.length === 0) {
+    throw new ConfigError('--oidc-client-secret must not be empty.');
+  }
+  if (settings.oidcRedirectUri !== undefined) {
+    let redirect: URL;
+    try {
+      redirect = new URL(settings.oidcRedirectUri);
+    } catch {
+      throw new ConfigError('--oidc-redirect-uri must be an absolute http(s) URL.');
+    }
+    if ((redirect.protocol !== 'http:' && redirect.protocol !== 'https:') || redirect.hash) {
+      throw new ConfigError('--oidc-redirect-uri must be an absolute http(s) URL without a fragment.');
+    }
+  }
+  if (settings.allowDomain === undefined) return;
+  if (!DOMAIN_PATTERN.test(settings.allowDomain)) {
+    throw new ConfigError('--allow-domain must be a bare domain such as "example.com".');
+  }
+  if (settings.oidcProvider === undefined) {
+    throw new ConfigError('--allow-domain requires --oidc-provider google|microsoft.');
+  }
+  if (!settings.oidcClientId) {
+    throw new ConfigError('--allow-domain requires --oidc-client-id.');
+  }
+}
 
 export function generateToken(): string {
   return randomBytes(32).toString('base64url');
@@ -234,6 +281,22 @@ export function parseConfig(
   );
   assertTurnConfig({ turnSecret, turnUrls, turnCredentialTtl });
 
+  if (flags['allow-domain'] === true) throw new ConfigError('--allow-domain requires a value.');
+  if (flags['oidc-provider'] === true) throw new ConfigError('--oidc-provider requires a value.');
+  if (flags['oidc-client-id'] === true) throw new ConfigError('--oidc-client-id requires a value.');
+  if (flags['oidc-client-secret'] === true) throw new ConfigError('--oidc-client-secret requires a value.');
+  if (flags['oidc-redirect-uri'] === true) throw new ConfigError('--oidc-redirect-uri requires a value.');
+  const allowDomainRaw = flagValue(flags, 'allow-domain') ?? env.CODE_PAIR_ALLOW_DOMAIN;
+  const allowDomain = allowDomainRaw?.trim().toLowerCase();
+  const providerRaw = flagValue(flags, 'oidc-provider') ?? env.CODE_PAIR_OIDC_PROVIDER;
+  const oidcProvider = providerRaw?.trim().toLowerCase() as OidcProvider | undefined;
+  const oidcClientId = (flagValue(flags, 'oidc-client-id') ?? env.CODE_PAIR_OIDC_CLIENT_ID)?.trim();
+  const oidcClientSecret = flagValue(flags, 'oidc-client-secret') ?? env.CODE_PAIR_OIDC_CLIENT_SECRET;
+  const oidcRedirectUri = (
+    flagValue(flags, 'oidc-redirect-uri') ?? env.CODE_PAIR_OIDC_REDIRECT_URI
+  )?.trim();
+  assertOidcConfig({ allowDomain, oidcProvider, oidcClientId, oidcClientSecret, oidcRedirectUri });
+
   return {
     root,
     host,
@@ -261,6 +324,11 @@ export function parseConfig(
     turnSecret,
     turnUrls,
     turnCredentialTtl,
+    allowDomain,
+    oidcProvider,
+    oidcClientId,
+    oidcClientSecret,
+    oidcRedirectUri,
     tunnelProvider: tunnelRaw as TunnelProvider | undefined,
     clientDist: path.resolve(
       env.CODE_PAIR_CLIENT_DIST ??
