@@ -1,6 +1,6 @@
 # CodePair — Implementation Report
 
-Version 0.9.0 · macOS arm64 · Node v22.21.1 · npm 10.9.4 · release tree
+Version 0.9.0 · macOS arm64 · Node v22.21.1 · npm 10.9.4 · release commit `3a227ca` · tag `v0.9.0`
 
 Previous release: 0.8.0, commit `7e9a71c`, tag `v0.8.0`.
 

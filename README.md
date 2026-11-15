@@ -11,7 +11,7 @@ and calls use the browser's native `RTCPeerConnection`. There is no cloud servic
 between — your browser talks straight to the Host.
 
 Current release: **v0.9.0** — optional OIDC domain restriction and local, anti-gaming
-activity metrics.
+activity metrics. Tag `v0.9.0`, release commit `3a227ca`.
 
 ```
 Host machine                                    Remote clients

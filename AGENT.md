@@ -10,9 +10,10 @@ Nothing is simulated: files are read and written on the Host's disk, the termina
 is a `node-pty` shell process, collaboration is a real Yjs CRDT over authenticated
 WebSockets, and calls use the browser's native `RTCPeerConnection`.
 
-Current release: **v0.9.0** adds optional OIDC domain restriction (Google/Microsoft)
-and local, in-memory per-room activity metrics. The existing token, lobby, role,
-TURN and room semantics are unchanged; OIDC is an additional gate in front of them.
+Current release: **v0.9.0** (tag `v0.9.0`, release commit `3a227ca`) adds optional OIDC
+domain restriction (Google/Microsoft) and local, in-memory per-room activity metrics. The
+existing token, lobby, role, TURN and room semantics are unchanged; OIDC is an additional
+gate in front of them.
 
 ```
 Host machine                                    Remote clients
@@ -365,8 +366,9 @@ creation/management is API-only; the console UI still drives the default room.
 
 `--allow-domain` requires `--oidc-provider google|microsoft` and `--oidc-client-id`; startup
 fails otherwise. The public `/api/oidc/start`, `/api/oidc/callback` and `/api/oidc/status`
-paths are mounted before the guest API authenticator and return 404 when the flag is absent.
-The server verifies ID tokens through jose's remote JWKS, issuer, audience, expiry,
+paths are mounted before the guest API authenticator. When the flag is absent, start and
+callback return 404 and the read-only status probe returns `{ "required": false }`. The
+server verifies ID tokens through jose's remote JWKS, issuer, audience, expiry,
 `email_verified: true`, then Google's exact `hd` or Microsoft's non-empty `tid` plus exact
 email domain. The exchange uses state, nonce and PKCE S256; the client secret and raw ID
 token never reach browser storage. A successful callback redirects with a signed 12-hour
@@ -375,7 +377,10 @@ marker in the URL fragment, which the client stores in `sessionStorage` and send
 daemon memory: restart rejects all old markers. There is **no live revocation**; a marker
 remains valid until expiry or restart, so it is not a real-time membership check.
 Microsoft's check is tenant id plus email domain, weaker than Google's provider-asserted
-`hd`, and is documented as such.
+`hd`, and is documented as such. A real-Chrome pass with the injected verifier exercised
+the gate, marker storage, token hand-off and denial state; the committed 28-check harness
+also passed 28/28 with OIDC off. No real Google/Microsoft client was available, so the
+real-provider redirect, live JWKS fetch and wrong-domain real account remain unverified.
 
 Activity is per `Session` (therefore per room/root) and entirely in memory. `DocumentHub`
 adds a read-only awareness observer; the tracker credits a UTC minute only when at least two
