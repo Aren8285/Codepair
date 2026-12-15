@@ -6,16 +6,25 @@ import type { ConnectionRegistry } from '../lobby/connections.js';
 import { DEFAULT_SECRET_RULES, rulesUnhideDefaults, validateRules } from '../security/accessPolicy.js';
 import { tokenFromAuthorizationHeader, type Authenticator } from '../security/auth.js';
 import { requireCap } from '../security/gate.js';
-import { securityHeaders } from '../security/headers.js';
+import { createSecurityHeaders } from '../security/headers.js';
 import { listHostDirectories } from '../session/hostPaths.js';
+import {
+  ENTRY_DOMAINS,
+  readSetupProfile,
+  setupProfilePath,
+  writeSetupProfile,
+  type EntryMode,
+} from '../setup/setupProfile.js';
 import type { Session } from '../session/session.js';
 import {
   ROOM_CLOSE_CODE,
   ROOM_CLOSE_REASON,
+  type EntryGateState,
   type Room,
   type RoomRegistry,
 } from '../rooms/roomRegistry.js';
-import type { TunnelStatus } from '../tunnelStatus.js';
+import type { TunnelProvider, TunnelStatus } from '../tunnelStatus.js';
+import type { HostSeatStore } from './hostSeat.js';
 
 /** Tags the admin authentication middleware (route audit). */
 export const ADMIN_AUTHENTICATION: unique symbol = Symbol.for('codepair.adminAuthentication');
@@ -36,6 +45,11 @@ export interface AdminAppOptions {
   port: () => number;
   /** Config-derived: does a shell bypass the path policy in this session? */
   terminalBypassesRules: () => boolean;
+  /**
+   * Config-derived join gate, for the session setup screen. Read-only there:
+   * the domain gate and the waiting room are fixed when the daemon starts.
+   */
+  accessGate: () => { allowedDomain: string | null; oidcProvider: string | null; lobbyEnabled: boolean };
   /** Daemon-level sockets, so one kick reaches every surface of a tab. */
   connections: ConnectionRegistry;
   /** Host console stream for one room: writes the opening snapshot, returns the unsubscribe. */
@@ -46,8 +60,20 @@ export interface AdminAppOptions {
   clientDist: string;
   /** Live tunnel snapshot; read at request time. */
   tunnelStatus: () => TunnelStatus;
+  /** Live reach switch: publish or stop a tunnel without a restart. */
+  setTunnel?: (provider: TunnelProvider | null) => Promise<TunnelStatus>;
+  /** One-use seats for the Host's own IDE tab. */
+  hostSeats: HostSeatStore;
+  /** How the guest listener is bound right now (`--host 0.0.0.0` → lan). */
+  networkMode: () => 'loopback' | 'lan';
   /** Guest-facing origin used when the console builds an invite link. */
   guestOrigin: () => string;
+  /**
+   * The guest listener on loopback. The console is loopback-only, so this is
+   * the origin whose page it frames for the Host's own IDE; a LAN or tunnel
+   * origin belongs to another address space and the frame is refused.
+   */
+  localGuestOrigin?: () => string;
   logger?: Pick<Console, 'log' | 'error'>;
 }
 
@@ -69,9 +95,27 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
     response.setHeader('Cache-Control', 'no-store');
     next();
   });
-  app.use(securityHeaders);
+  // The console frames the Host IDE, and only that one origin.
+  app.use(
+    createSecurityHeaders({ frameSources: () => [options.localGuestOrigin?.() ?? options.guestOrigin()] }),
+  );
 
   const defaultRoom = (): Room => options.sessions.currentRoom();
+  /**
+   * The room the console controls: the main room until the console creates a
+   * session. An interview room is a separate room, so the console must follow
+   * it — otherwise its waiting room, invites and IDE seat all point at the main
+   * room and the candidate's request is never visible.
+   */
+  let activeRoomId: string | undefined;
+  const activeRoom = (): Room => {
+    if (activeRoomId) {
+      const room = options.sessions.get(activeRoomId);
+      if (room) return room;
+      activeRoomId = undefined;
+    }
+    return options.sessions.currentRoom();
+  };
   const roomOrThrow = (roomId: string | undefined): Room => {
     if (!roomId) throw new AppError(404, 'ROOM_NOT_FOUND', 'That room does not exist.');
     const room = options.sessions.get(roomId);
@@ -119,7 +163,7 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
   };
 
   app.get('/admin/api/events', queryTokenAuth, requireCap('session.admin'), (request, response) => {
-    streamEvents(request, response, defaultRoom().id);
+    streamEvents(request, response, activeRoom().id);
   });
 
   app.get(
@@ -137,8 +181,19 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
   app.use(express.json({ limit: ADMIN_JSON_LIMIT }));
 
   app.get('/admin/api/state', requireCap('session.admin'), (_request, response) => {
-    const room = defaultRoom();
-    response.json(roomStatePayload(room, options.terminalBypassesRules(), options.guestOrigin));
+    const room = activeRoom();
+    response.json(roomState(room, options));
+  });
+
+  // Switch the console back to the main room, or to any room it created.
+  app.post('/admin/api/active', requireCap('session.admin'), (request, response) => {
+    const body = asRecord(request.body);
+    const roomId = body.roomId;
+    if (roomId !== null && typeof roomId !== 'string') {
+      throw new AppError(400, 'BAD_REQUEST', '"roomId" must be a string or null.');
+    }
+    activeRoomId = roomId === null ? undefined : roomOrThrow(roomId).id;
+    response.json(roomState(activeRoom(), options));
   });
 
   app.get(
@@ -152,31 +207,31 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
   );
 
   app.get('/admin/api/policy', requireCap('session.admin'), (_request, response) => {
-    response.json(policyPayload(defaultRoom().session, options.terminalBypassesRules()));
+    response.json(policyPayload(activeRoom().session, options.terminalBypassesRules()));
   });
 
   app.put(
     '/admin/api/policy/rules',
     requireCap('session.admin'),
     asyncRoute(async (request, response) => {
-      response.json(await applyPolicyRules(defaultRoom().session, request.body));
+      response.json(await applyPolicyRules(activeRoom().session, request.body));
     }),
   );
 
   app.get('/admin/api/lobby', requireCap('session.admin'), (_request, response) => {
-    response.json(defaultRoom().session.lobby.snapshot());
+    response.json(activeRoom().session.lobby.snapshot());
   });
 
   app.post('/admin/api/lobby/:id/admit', requireCap('session.admin'), (request, response) => {
-    response.json({ entry: admitLobbyEntry(defaultRoom().session, request.params.id, request.body) });
+    response.json({ entry: admitLobbyEntry(activeRoom().session, request.params.id, request.body) });
   });
 
   app.post('/admin/api/lobby/:id/deny', requireCap('session.admin'), (request, response) => {
-    response.json({ entry: denyLobbyEntry(defaultRoom().session, request.params.id) });
+    response.json({ entry: denyLobbyEntry(activeRoom().session, request.params.id) });
   });
 
   app.post('/admin/api/lobby/lock', requireCap('session.admin'), (request, response) => {
-    response.json(setLobbyLock(defaultRoom().session, request.body));
+    response.json(setLobbyLock(activeRoom().session, request.body));
   });
 
   app.post(
@@ -185,7 +240,7 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
     (request, response) => {
       const connectionId = request.params.connectionId;
       if (!connectionId) throw new AppError(400, 'BAD_REQUEST', 'A connection id is required.');
-      const room = defaultRoom();
+      const room = activeRoom();
       // Mark the connection removed first, so a reconnect is refused, then
       // close doc, terminal and signal sockets together.
       room.session.lobby.kick(connectionId);
@@ -195,27 +250,153 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
   );
 
   app.get('/admin/api/invites', requireCap('session.admin'), (_request, response) => {
-    response.json({ invites: defaultRoom().session.invites.list() });
+    response.json({ invites: activeRoom().session.invites.list() });
   });
 
   app.post('/admin/api/invites', requireCap('session.admin'), (request, response) => {
-    response.status(201).json({ invite: createInvite(defaultRoom().session, request.body) });
+    response.status(201).json({ invite: createInvite(activeRoom().session, request.body) });
   });
 
   app.post('/admin/api/invites/:id/revoke', requireCap('session.admin'), (request, response) => {
-    response.json({ invite: revokeInvite(defaultRoom().session, request.params.id) });
+    response.json({ invite: revokeInvite(activeRoom().session, request.params.id) });
   });
 
   app.get('/admin/api/tokens', requireCap('session.admin'), (_request, response) => {
-    response.json({ roles: tokenRoles(defaultRoom()) });
+    response.json({ roles: tokenRoles(activeRoom()) });
   });
 
   app.post('/admin/api/tokens/:role/rotate', requireCap('session.admin'), (request, response) => {
-    response.json(rotateToken(defaultRoom(), request.params.role));
+    response.json(rotateToken(activeRoom(), request.params.role));
+  });
+
+  // Session setup mints a link for a role that a plain start never configured
+  // (only the owner token exists by default). The token value itself is never
+  // returned: the link's invite is the only thing the Host needs.
+  app.post('/admin/api/tokens/:role/ensure', requireCap('session.admin'), (request, response) => {
+    const room = activeRoom();
+    const role = ensureableRole(request.params.role);
+    const created = room.tokens.ensure(role);
+    (options.logger ?? console).log(
+      `[codepair] host console: ${created ? 'added a token for' : 'kept the token for'} ${role}`,
+    );
+    response.json({ role, created, configured: room.tokens.tokenFor(role) !== undefined });
   });
 
   app.get('/admin/api/tunnel', requireCap('session.admin'), (_request, response) => {
     response.json(options.tunnelStatus());
+  });
+
+  // ---- Reach and join gate ----------------------------------------------------
+  // Saved choices are applied by the daemon on its next start, so the Host
+  // never retypes --allow-domain, --host or --tunnel. `effective` reports the
+  // running daemon, which may differ from what the file asks for.
+
+  const setupPayload = async () => {
+    const tunnel = options.tunnelStatus();
+    return {
+      saved: await readSetupProfile(),
+      effective: {
+        reach: tunnel.running ? ('cloudflare' as const) : options.networkMode(),
+        entry: entryPayload(options.sessions.entryGateState()),
+        tunnel,
+        profilePath: setupProfilePath(),
+        entryDomains: ENTRY_DOMAINS,
+      },
+    };
+  };
+
+  app.get(
+    '/admin/api/setup',
+    requireCap('session.admin'),
+    asyncRoute(async (_request, response) => {
+      response.json(await setupPayload());
+    }),
+  );
+
+  // Live entry mode. It is one choice for the whole daemon: the change reaches
+  // every open room and every room created afterwards, so a new link cannot
+  // quietly reopen a room the Host closed. The saved profile only restores the
+  // same choice on the next start.
+  app.post(
+    '/admin/api/entry',
+    requireCap('session.admin'),
+    asyncRoute(async (request, response) => {
+      const body = asRecord(request.body);
+      const mode = body.mode;
+      if (mode !== 'anyone' && mode !== 'waiting-room' && mode !== 'domain') {
+        throw new AppError(400, 'BAD_REQUEST', '"mode" must be "anyone", "waiting-room" or "domain".');
+      }
+      let claimDomain: string | null = null;
+      if (mode === 'domain') {
+        const domain = typeof body.domain === 'string' ? body.domain.trim().toLowerCase() : '';
+        if (!(ENTRY_DOMAINS as readonly string[]).includes(domain)) {
+          throw new AppError(400, 'BAD_REQUEST', `"domain" must be one of: ${ENTRY_DOMAINS.join(', ')}.`);
+        }
+        claimDomain = domain;
+      }
+      const entry = options.sessions.applyEntry({ open: mode === 'anyone', claimDomain });
+      // One call changes every room now and remembers the same choice, so a
+      // restart cannot quietly reopen a room the Host closed.
+      await writeSetupProfile({ entry: mode, allowedDomain: entry.claimDomain });
+      (options.logger ?? console).log(
+        `[codepair] host console: entry is now ${mode} (${describeEntry(mode, body)})`,
+      );
+      response.json({ entry: entryPayload(entry) });
+    }),
+  );
+
+  app.put(
+    '/admin/api/setup',
+    requireCap('session.admin'),
+    asyncRoute(async (request, response) => {
+      const saved = await writeSetupProfile(request.body);
+      (options.logger ?? console).log(
+        `[codepair] host console: saved ${saved.reach} reach and the ${saved.entry} entry mode${
+          saved.allowedDomain ? ` (${saved.allowedDomain})` : ''
+        } for the next start`,
+      );
+      response.json(await setupPayload());
+    }),
+  );
+
+  app.post(
+    '/admin/api/tunnel',
+    requireCap('session.admin'),
+    asyncRoute(async (request, response) => {
+      if (!options.setTunnel) {
+        throw new AppError(409, 'TUNNEL_UNAVAILABLE', 'This daemon cannot control a tunnel.');
+      }
+      const body = asRecord(request.body);
+      const provider = body.provider;
+      if (provider !== null && provider !== 'cloudflare' && provider !== 'ngrok') {
+        throw new AppError(400, 'BAD_REQUEST', '"provider" must be "cloudflare", "ngrok" or null.');
+      }
+      let status: TunnelStatus;
+      try {
+        status = await options.setTunnel(provider);
+      } catch (error) {
+        throw new AppError(
+          409,
+          'TUNNEL_UNAVAILABLE',
+          error instanceof Error ? error.message : 'The tunnel could not start.',
+        );
+      }
+      (options.logger ?? console).log(
+        `[codepair] host console: ${
+          status.running ? `published ${status.publicUrl}` : 'stopped the public tunnel'
+        }`,
+      );
+      response.json({ status });
+    }),
+  );
+
+  // The Host's own IDE tab: a one-use seat for the default room's owner. The
+  // console opens the editor itself instead of only handing out guest links.
+  app.post('/admin/api/host-seat', requireCap('session.admin'), (_request, response) => {
+    const room = activeRoom();
+    const seat = options.hostSeats.mint(room.id);
+    (options.logger ?? console).log('[codepair] host console: minted an IDE seat');
+    response.status(201).json({ seat: seat.id, roomId: room.id, expiresAt: seat.expiresAt });
   });
 
   // ---- Room-scoped admin routes ------------------------------------------------
@@ -258,6 +439,10 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
         confirmBroad: body.confirmBroad === true,
         ...(profile === 'interview' ? { profile: 'interview' as const, candidateDir } : {}),
       });
+      // A new interview room is a separate room: the console follows it, so its
+      // waiting room and IDE seat belong to that session, not to the main room.
+      // A plain room keeps the console on the main room.
+      if (room.profile === 'interview') activeRoomId = room.id;
       (options.logger ?? console).log(`[codepair] host console: created room ${room.id} at ${room.session.root}`);
       response.status(201).json({
         room: {
@@ -298,7 +483,7 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
 
   app.get('/admin/api/rooms/:roomId/state', requireCap('session.admin'), (request, response) => {
     const room = roomOrThrow(request.params.roomId);
-    response.json(roomStatePayload(room, options.terminalBypassesRules(), options.guestOrigin));
+    response.json(roomState(room, options));
   });
 
   // Mounted as a sub-router so the existing exact admin route audit does not
@@ -486,7 +671,7 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
           rootName: path.basename(result.session.root) || 'project',
           rootPath: result.session.root,
           createdAt: result.session.createdAt,
-          roomId: defaultRoom().id,
+          roomId: activeRoom().id,
         },
         flushErrors: result.flushErrors,
       });
@@ -538,7 +723,33 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
   return app;
 }
 
-function roomStatePayload(room: Room, terminalBypassesRules: boolean, guestOrigin: () => string) {
+function describeEntry(mode: EntryMode, body: Record<string, unknown>): string {
+  if (mode !== 'domain') return 'no email asked';
+  return typeof body.domain === 'string' ? body.domain : 'no domain';
+}
+
+/**
+ * What the whole daemon does right now. `enabled: false` (`--no-lobby`) and an
+ * open gate both admit directly, so both read as `anyone`.
+ */
+function entryPayload(entry: EntryGateState) {
+  const mode: EntryMode = entry.open
+    ? 'anyone'
+    : entry.claimDomain
+      ? 'domain'
+      : entry.enabled
+        ? 'waiting-room'
+        : 'anyone';
+  return {
+    mode,
+    allowedDomain: entry.claimDomain,
+    lobbyEnabled: entry.enabled,
+    open: entry.open,
+    domains: ENTRY_DOMAINS,
+  };
+}
+
+function roomState(room: Room, options: AdminAppOptions) {
   return {
     session: {
       id: room.session.id,
@@ -550,8 +761,12 @@ function roomStatePayload(room: Room, terminalBypassesRules: boolean, guestOrigi
     openDocuments: room.session.documents.openDocuments,
     documentConnections: room.session.documents.documentConnections,
     terminals: room.session.terminals.activeSessions,
-    terminalBypassesRules,
-    guestOrigin: guestOrigin(),
+    terminalBypassesRules: options.terminalBypassesRules(),
+    guestOrigin: options.guestOrigin(),
+    localGuestOrigin: (options.localGuestOrigin ?? options.guestOrigin)(),
+    access: options.accessGate(),
+    // The main room is where a new session starts from; the console can go back.
+    isDefaultRoom: room.isDefault,
   };
 }
 
@@ -648,6 +863,14 @@ function revokeInvite(session: Session, id: string | undefined) {
 function tokenRoles(room: Room) {
   const roles = ['owner', 'editor', 'viewer', 'candidate'] as const;
   return roles.map((role) => ({ role, configured: room.tokens.tokenFor(role) !== undefined }));
+}
+
+/** Roles the setup screen may add; owner is never one of them. */
+function ensureableRole(role: string | undefined): 'editor' | 'viewer' | 'candidate' {
+  if (role !== 'editor' && role !== 'viewer' && role !== 'candidate') {
+    throw new AppError(400, 'BAD_REQUEST', '"role" must be editor, viewer or candidate.');
+  }
+  return role;
 }
 
 function rotateToken(room: Room, role: string | undefined) {

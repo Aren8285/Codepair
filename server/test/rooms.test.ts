@@ -299,4 +299,124 @@ describe('room registry', () => {
     const protectedDefault = await current.requestAdmin(`/admin/api/rooms/${configRoomId()}`, { method: 'DELETE' });
     expect(protectedDefault.status).toBe(409);
   });
+
+  it('moves the console to a new interview room so its waiting room is visible', async () => {
+    const interviewRoot = fixture({ 'README.md': '# interview\n', 'solution/main.ts': '' });
+    current = await startTestServer({ lobby: true, files: { 'README.md': '# main\n' } });
+
+    const created = await current.requestAdmin('/admin/api/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: interviewRoot, profile: 'interview', candidateDir: 'solution' }),
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const room = (await created.json()) as { room: { id: string }; tokens: { candidate: string } };
+
+    // An interview room is a separate room: the console follows it, so the
+    // candidate's request must be visible there instead of on the main room.
+    const state = await adminJson<{ session: { roomId: string }; isDefaultRoom: boolean }>(
+      '/admin/api/state',
+    );
+    expect(state.body.session.roomId).toBe(room.room.id);
+    expect(state.body.isDefaultRoom).toBe(false);
+
+    const join = await fetch(`${current.base}/api/lobby/join`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${room.tokens.candidate}`,
+        'X-CodePair-Room': room.room.id,
+        'X-CodePair-Connection': 'candidate-conn-000001',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ displayName: 'Candidate', consent: true }),
+    });
+    expect(join.status, await join.clone().text()).toBe(200);
+    expect(((await join.json()) as { state: string }).state).toBe('waiting');
+
+    const lobby = await adminJson<{ pending: { displayName: string }[] }>('/admin/api/lobby');
+    expect(lobby.body.pending.map((entry) => entry.displayName)).toContain('Candidate');
+
+    // Back to the main room: the console stops controlling the interview one.
+    const back = await adminJson<{ session: { roomId: string }; isDefaultRoom: boolean }>(
+      '/admin/api/active',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomId: null }),
+      },
+    );
+    expect(back.status).toBe(200);
+    expect(back.body.session.roomId).not.toBe(room.room.id);
+    expect(back.body.isDefaultRoom).toBe(true);
+  });
+
+  it('keeps an interview room created after the entry change in the waiting room', async () => {
+    const profileFile = path.join(fixture(), 'setup.json');
+    const previous = process.env.CODE_PAIR_SETUP_FILE;
+    process.env.CODE_PAIR_SETUP_FILE = profileFile;
+    try {
+      current = await startTestServer({ lobby: true, files: { 'README.md': '# main\n' } });
+
+      // The main room starts open (a daemon started with --open-lobby), the
+      // console then closes the gate while it is following an interview room.
+      // The next interview link must inherit that choice: the join gate is one
+      // host-wide setting, not a property of whichever room was active.
+      const opened = await adminJson<{ entry: { mode: string } }>('/admin/api/entry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'anyone' }),
+      });
+      expect(opened.status, opened.body ? JSON.stringify(opened.body) : '').toBe(200);
+
+      const first = await adminJson<{ room: { id: string } }>('/admin/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: fixture({ 'README.md': '# first interview\n' }),
+          profile: 'interview',
+          candidateDir: 'solution',
+        }),
+      });
+      expect(first.status).toBe(201);
+
+      const closed = await adminJson<{ entry: { mode: string; allowedDomain: string | null } }>(
+        '/admin/api/entry',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'domain', domain: 'vjti.ac.in' }),
+        },
+      );
+      expect(closed.status).toBe(200);
+      expect(closed.body.entry.mode).toBe('domain');
+
+      const second = await adminJson<{ room: { id: string }; tokens: { candidate: string } }>(
+        '/admin/api/rooms',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: fixture({ 'README.md': '# second interview\n' }),
+            profile: 'interview',
+            candidateDir: 'solution',
+          }),
+        },
+      );
+      expect(second.status).toBe(201);
+
+      const setup = await adminJson<{ effective: { entry: { mode: string } } }>('/admin/api/setup');
+      expect(setup.body.effective.entry.mode).toBe('domain');
+
+      const join = await roomRequest(second.body.room.id, second.body.tokens.candidate, '/api/lobby/join', {
+        method: 'POST',
+        headers: { 'X-CodePair-Connection': 'candidate-conn-000002', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: 'Candidate', email: 'candidate@vjti.ac.in', consent: true }),
+      });
+      expect(join.status, await join.clone().text()).toBe(200);
+      expect(((await join.json()) as { state: string }).state).toBe('waiting');
+    } finally {
+      if (previous === undefined) delete process.env.CODE_PAIR_SETUP_FILE;
+      else process.env.CODE_PAIR_SETUP_FILE = previous;
+    }
+  });
 });

@@ -35,7 +35,7 @@ const COPY: Record<Exclude<LobbyGateView, 'checking'>, Copy> = {
   removed: {
     eyebrow: 'Removed',
     title: 'You were removed from this session.',
-    body: 'The host closed this tab’s document, terminal and call connections. Ask again to rejoin the queue.',
+    body: 'This link no longer works for this tab, and the host closed its files, terminal and call. Ask the host for another invite link.',
     tone: 'error',
   },
   expired: {
@@ -64,9 +64,9 @@ const COPY: Record<Exclude<LobbyGateView, 'checking'>, Copy> = {
   },
 };
 
-const PRIMARY: Record<'denied' | 'removed' | 'expired' | 'locked' | 'full' | 'invite', { label: string; fresh: boolean }> = {
+// A removed tab gets no retry button: only the host can hand out a link again.
+const PRIMARY: Record<'denied' | 'expired' | 'locked' | 'full' | 'invite', { label: string; fresh: boolean }> = {
   denied: { label: 'Ask again as a new tab', fresh: true },
-  removed: { label: 'Ask to join again', fresh: true },
   expired: { label: 'Try again', fresh: false },
   locked: { label: 'Try again', fresh: false },
   full: { label: 'Try again', fresh: false },
@@ -76,7 +76,8 @@ const PRIMARY: Record<'denied' | 'removed' | 'expired' | 'locked' | 'full' | 'in
 /** Full-page gate between "token accepted" and "the workspace". */
 export function LobbyScreen({ view, rootName, displayName, message, onRetry, onLeave }: LobbyScreenProps): ReactNode {
   const copy = view === 'checking' ? null : COPY[view];
-  const primary = view === 'checking' || view === 'waiting' ? null : PRIMARY[view];
+  const primary =
+    view === 'checking' || view === 'waiting' || view === 'removed' ? null : PRIMARY[view];
 
   return (
     <div className={`lobby lobby--${view}`}>

@@ -3,14 +3,25 @@ import {
   ApiClient,
   ApiError,
   describeApiError,
+  redeemHostSeat,
   redeemInvite,
   type FileEntry,
   type LobbyStatus,
   type RedeemedInvite,
+  type RedeemedSeat,
   type SessionInfo,
 } from './lib/api';
 import { baseName, languageForPath, parentDirectory } from './lib/language';
-import { clearInviteHash, clearStoredToken, inviteFromHash, loadToken, roomFromPath, storeToken } from './lib/token';
+import {
+  clearInviteHash,
+  clearSeatSearch,
+  clearStoredToken,
+  inviteFromHash,
+  loadToken,
+  roomFromPath,
+  seatFromSearch,
+  storeToken,
+} from './lib/token';
 import { rotateConnectionId } from './lib/connection';
 import {
   clearOidcMarker,
@@ -36,6 +47,10 @@ import { TokenGate } from './components/TokenGate';
 import { OidcGate } from './components/OidcGate';
 import { LobbyScreen, type LobbyGateView } from './components/LobbyScreen';
 import { ConsentScreen } from './components/ConsentScreen';
+import { EntrySplash } from './components/EntrySplash';
+import { CandidatePanel } from './components/CandidatePanel';
+import { ClaimScreen } from './components/ClaimScreen';
+import { clearClaimEmail, loadClaimEmail, storeClaimEmail } from './lib/claim';
 import { CallDock } from './components/CallDock';
 import { IntegrityReporter } from './lib/integrity';
 import {
@@ -71,6 +86,20 @@ function redeemInviteOnce(id: string, roomId: string | null): Promise<RedeemedIn
   return pending;
 }
 
+/** One redemption per seat, even under StrictMode's double mount. */
+const seatRedemptions = new Map<string, Promise<RedeemedSeat>>();
+
+function redeemSeatOnce(id: string): Promise<RedeemedSeat> {
+  const existing = seatRedemptions.get(id);
+  if (existing) return existing;
+  const pending = redeemHostSeat(id).catch((error: unknown) => {
+    seatRedemptions.delete(id);
+    throw error;
+  });
+  seatRedemptions.set(id, pending);
+  return pending;
+}
+
 type ModalState =
   | { kind: 'share' }
   | { kind: 'quick-open' }
@@ -86,12 +115,20 @@ export function App() {
   const [inviteState, setInviteState] = useState<InviteState>(() => (inviteFromHash() ? 'redeeming' : 'idle'));
   const [inviteError, setInviteError] = useState('');
   const [inviteAttempt, setInviteAttempt] = useState(0);
-  const [token, setToken] = useState<string | null>(() => (inviteFromHash() ? null : loadToken()));
+  const [token, setToken] = useState<string | null>(() =>
+    inviteFromHash() || seatFromSearch() ? null : loadToken(),
+  );
+  // The Host's own IDE tab arrives with `?seat=`, not with a guest token.
+  const [seatId, setSeatId] = useState<string | null>(() => (inviteFromHash() ? null : seatFromSearch()));
+  const [seatState, setSeatState] = useState<InviteState>(() =>
+    seatFromSearch() && !inviteFromHash() ? 'redeeming' : 'idle',
+  );
   const [oidcMarker, setOidcMarker] = useState<string | null>(() => loadOidcMarker());
   const [oidcStatus, setOidcStatus] = useState<OidcStatus | null>(null);
   const [oidcCheck, setOidcCheck] = useState<'checking' | 'ready' | 'error'>('checking');
   const [oidcCheckAttempt, setOidcCheckAttempt] = useState(0);
   const [oidcError, setOidcError] = useState(() => loadOidcCallbackError() ?? '');
+  const [claimEmail, setClaimEmail] = useState<string | null>(() => loadClaimEmail());
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionState, setSessionState] = useState<SessionState>('idle');
   const [sessionError, setSessionError] = useState('');
@@ -152,12 +189,45 @@ export function App() {
     };
   }, [inviteId, inviteAttempt, routeRoom]);
 
+  // Spend the one-use host seat, then keep the owner token in this tab only.
+  // The spent seat is stripped from the URL, so a reload cannot replay it.
+  useEffect(() => {
+    if (!seatId) return;
+    let cancelled = false;
+    setSeatState('redeeming');
+    redeemSeatOnce(seatId)
+      .then(({ token: nextToken, roomId }) => {
+        if (cancelled) return;
+        storeToken(nextToken);
+        setToken(nextToken);
+        // The seat carries the room it was minted for, so the IDE follows it
+        // instead of resolving whatever room the console happened to serve.
+        if (roomId) setRouteRoom(roomId);
+        setSeatId(null);
+        setSeatState('idle');
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setAuthError(describeApiError(error));
+        setSeatId(null);
+        setSeatState('idle');
+      })
+      .finally(() => {
+        if (!cancelled) clearSeatSearch();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [seatId]);
+
   // Admission state. `checking` is the moment between "token accepted" and the
   // Host's answer; `admitted` is the only view that renders the workspace.
   const [lobbyView, setLobbyView] = useState<LobbyView>('checking');
   const [lobbyMessage, setLobbyMessage] = useState('');
   const [joinAttempt, setJoinAttempt] = useState(0);
   const [consentState, setConsentState] = useState<ConsentState>('accepted');
+  /** Guests confirm their display name on a short card before the workspace. */
+  const [introDone, setIntroDone] = useState(false);
 
   const applyLobbyStatus = useCallback((status: LobbyStatus) => {
     setLobbyMessage('');
@@ -190,6 +260,12 @@ export function App() {
         case 'LOBBY_WAITING':
           setLobbyView('waiting');
           return;
+        case 'EMAIL_DOMAIN_REQUIRED':
+          // The declaration no longer matches the room: ask again instead of
+          // retrying the same refused request.
+          clearClaimEmail();
+          setClaimEmail(null);
+          return;
         default:
           break;
       }
@@ -219,7 +295,7 @@ export function App() {
     setLobbyView('checking');
     setLobbyMessage('');
     api
-      .joinLobby(currentPresence().name, session.role === 'candidate')
+      .joinLobby(currentPresence().name, session.role === 'candidate', claimEmail ?? undefined)
       .then((status) => {
         if (!cancelled) applyLobbyStatus(status);
       })
@@ -229,7 +305,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [api, session, sessionState, joinAttempt, consentState, applyLobbyStatus, applyLobbyError]);
+  }, [api, session, sessionState, joinAttempt, consentState, claimEmail, applyLobbyStatus, applyLobbyError]);
 
   // While waiting, poll the cheap status route; it is reachable before admission.
   useEffect(() => {
@@ -355,7 +431,7 @@ export function App() {
     );
   }
 
-  if (inviteState === 'redeeming') {
+  if (inviteState === 'redeeming' || seatState === 'redeeming') {
     return <BootScreen />;
   }
 
@@ -409,6 +485,21 @@ export function App() {
     );
   }
 
+  if (session.role !== 'owner' && session.entry?.claimDomain && !claimEmail) {
+    return (
+      <ClaimScreen
+        domain={session.entry.claimDomain}
+        rootName={session.rootName}
+        error={lobbyMessage || undefined}
+        onSubmit={(email) => {
+          storeClaimEmail(email);
+          setClaimEmail(email);
+        }}
+        onLeave={lock}
+      />
+    );
+  }
+
   if (session.role === 'candidate' && consentState !== 'accepted') {
     return (
       <ConsentScreen
@@ -418,6 +509,20 @@ export function App() {
         onAccept={() => setConsentState('accepted')}
         onDecline={() => setConsentState('declined')}
         onLeave={lock}
+      />
+    );
+  }
+
+  // One short card for every admitted guest — a direct open and a manual admit
+  // both pass through it — so the display name they picked is confirmed before
+  // the editor appears. The Host's own tab skips it, and the waiting screen
+  // keeps its own name preview instead.
+  if (!introDone && session.role !== 'owner') {
+    return (
+      <EntrySplash
+        displayName={currentPresence().name}
+        rootName={session.rootName}
+        onDone={() => setIntroDone(true)}
       />
     );
   }
@@ -466,6 +571,8 @@ function Workspace({
 }) {
   const readOnly = !session.capabilities.includes('fs.write');
   const candidate = session.role === 'candidate';
+  /** Interviewer = the owner or editor seat of an interview room. */
+  const interviewer = session.profile === 'interview' && !candidate;
   const terminalAvailable = candidate
     ? session.interview?.sandboxTerminalAvailable === true
     : session.capabilities.includes('term.use');
@@ -532,8 +639,9 @@ function Workspace({
   }, [api, candidate]);
 
   // A seat can end while this tab is open (kick, deny, root switch). Document
-  // sockets report 4425/4429 immediately; this slow poll is the net for tabs
-  // with no document open, such as a terminal-only session.
+  // sockets report 4425/4429 immediately; this cheap poll is the net for tabs
+  // with no document open, such as a terminal-only session, and 1.5 s keeps a
+  // kick effectively immediate there too.
   useEffect(() => {
     const timer = window.setInterval(() => {
       void api
@@ -544,7 +652,7 @@ function Workspace({
         .catch((error: unknown) => {
           if (error instanceof ApiError && error.code === 'LOBBY_REMOVED') onLobbyLost();
         });
-    }, 5000);
+    }, 1500);
     return () => window.clearInterval(timer);
   }, [api, onLobbyLost]);
 
@@ -646,7 +754,9 @@ function Workspace({
     setTabs(next);
     setActivePath(path);
     setSidebarOpen(false);
-  }, []);
+    // Reading is evidence too: the interviewer's panel lists this path.
+    if (candidate) integrityRef.current?.reportFileOpen(path);
+  }, [candidate]);
 
   const closeTab = useCallback((path: string) => removeTabs((candidate) => candidate === path), [removeTabs]);
   const closePathsUnder = useCallback(
@@ -880,7 +990,7 @@ function Workspace({
 
       <a className="skip-link" href="#editor-stack">Skip to editor</a>
 
-      <div className="workspace">
+      <div className={`workspace${interviewer ? ' workspace--activity' : ''}`}>
         <FileTree
           rootName={session.rootName}
           readOnly={readOnly}
@@ -956,6 +1066,8 @@ function Workspace({
             onToggleTerminal={toggleTerminal}
           />
         </main>
+
+        {interviewer ? <CandidatePanel api={api} /> : null}
       </div>
 
       <CallDock manager={callManager} open={callOpen} onOpenChange={setCallOpen} />

@@ -324,10 +324,14 @@ describe('admin listener', () => {
       'GET /admin/api/rooms/:roomId/replay',
       'GET /admin/api/rooms/:roomId/state',
       'GET /admin/api/rooms/:roomId/tokens',
+      'GET /admin/api/setup',
       'GET /admin/api/state',
       'GET /admin/api/tokens',
       'GET /admin/api/tunnel',
+      'POST /admin/api/active',
       'POST /admin/api/connections/:connectionId/kick',
+      'POST /admin/api/entry',
+      'POST /admin/api/host-seat',
       'POST /admin/api/invites',
       'POST /admin/api/invites/:id/revoke',
       'POST /admin/api/lobby/:id/admit',
@@ -344,9 +348,12 @@ describe('admin listener', () => {
       'POST /admin/api/rooms/:roomId/session/root',
       'POST /admin/api/rooms/:roomId/tokens/:role/rotate',
       'POST /admin/api/session/root',
+      'POST /admin/api/tokens/:role/ensure',
       'POST /admin/api/tokens/:role/rotate',
+      'POST /admin/api/tunnel',
       'PUT /admin/api/policy/rules',
       'PUT /admin/api/rooms/:roomId/policy/rules',
+      'PUT /admin/api/setup',
     ]);
 
     for (const route of routes) {

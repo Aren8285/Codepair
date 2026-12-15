@@ -73,6 +73,24 @@ export class TokenStore {
     return this.grants.find((grant) => grant.role === role)?.token;
   }
 
+  /**
+   * Give a role a token when it has none, so the Host console can mint a link
+   * for it. Returns whether one was created; an existing token value is never
+   * returned, so this cannot reveal a token the Host did not already hold.
+   */
+  ensure(role: Role): boolean {
+    if (this.grants.some((grant) => grant.role === role)) return false;
+
+    let next = this.generate();
+    for (let attempt = 0; attempt < 16 && this.grants.some((grant) => grant.token === next); attempt += 1) {
+      next = this.generate();
+    }
+
+    this.grants = [...this.grants, { token: next, role }];
+    this.authenticator = createAuthenticator(this.grants);
+    return true;
+  }
+
   /** Replace every grant for `role`; null when that role was never configured. */
   rotate(role: Role): string | null {
     if (!this.grants.some((grant) => grant.role === role)) return null;

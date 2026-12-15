@@ -31,6 +31,11 @@ export class IntegrityReporter {
     this.report('screen-share-surface', { surface });
   }
 
+  /** Which file this tab is about to show; the path only, never its content. */
+  reportFileOpen(path: string): void {
+    this.report('file-open', { path });
+  }
+
   flush(): void {
     window.clearTimeout(this.timer);
     this.timer = undefined;
@@ -58,6 +63,11 @@ export class IntegrityReporter {
     this.report('paste', { size, ...(this.path() ? { path: this.path() } : {}) });
   };
 
+  private onCopy = (event: ClipboardEvent): void => {
+    const size = event.clipboardData?.getData('text')?.length ?? 0;
+    this.report('copy', { size, ...(this.path() ? { path: this.path() } : {}) });
+  };
+
   private onVisibility = (): void => {
     this.report('visibility');
   };
@@ -76,6 +86,7 @@ export class IntegrityReporter {
 
   attach(): void {
     document.addEventListener('paste', this.onPaste, true);
+    document.addEventListener('copy', this.onCopy, true);
     document.addEventListener('visibilitychange', this.onVisibility);
     window.addEventListener('blur', this.onBlur);
     window.addEventListener('focus', this.onFocus);
@@ -84,6 +95,7 @@ export class IntegrityReporter {
 
   detach(): void {
     document.removeEventListener('paste', this.onPaste, true);
+    document.removeEventListener('copy', this.onCopy, true);
     document.removeEventListener('visibilitychange', this.onVisibility);
     window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('focus', this.onFocus);

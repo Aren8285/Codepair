@@ -78,9 +78,11 @@ Host machine                                    Remote clients
   and running, shows the public URL with a QR code when live, and says whether
   `cloudflared` is installed. It never downloads or executes a fetched binary.
 - **Loopback Host console** — a separate admin listener (own token, its own port) serves
-  `/host`: a scrollable control room with the live queue over SSE, admit/deny, kick and room
+  `/host`: after a link is created the window opens the Host's own IDE in a one-use seat, and
+  its navbar opens the control room — the live queue over SSE, admit/deny, kick and room
   lock, project switch, live rule editor, invite links, role-token rotation and tunnel
-  status. None of it exists on the guest port.
+  status. None of it exists on the guest port: the seat is minted only there, and a copied
+  IDE URL is dead after its first redeem.
 - **Token auth everywhere** — a random 256-bit token per start, checked on every HTTP
   route and every WebSocket upgrade; the token travels in the URL fragment, never in
   query strings or logs.
@@ -105,7 +107,55 @@ npm run build
 npm start -- --root ~/code/project --host 0.0.0.0
 ```
 
-The daemon prints a link containing the access token. Opening it stores the token in
+The daemon opens the **Host console** (loopback, `127.0.0.1:<admin-port>/host`) and
+prints its link. Nothing is shared before you use that window:
+
+1. **Session type** — code share (the guest edits with you), review only (the guest
+   reads and never writes), or an interview room (candidate consent, one writable
+   candidate folder, a sandboxed terminal).
+2. **Project folder** — browsed and applied to the room before anyone joins.
+3. **Who can join** — the waiting room and the domain sign-in gate are reported there;
+   they are fixed at startup (`--no-lobby`, `--allow-domain`).
+4. **Create link** — the first guest link exists only after this step.
+
+The per-token `Open` links printed below the console skip that setup entirely. Pass
+`--no-open` (or `CODE_PAIR_OPEN=off`) to stop the daemon opening a browser.
+
+### Reach and who can get in
+
+Reach is chosen in the same window, so `--host` and `--tunnel` need no terminal:
+
+| Reach | Effect | Applies |
+| --- | --- | --- |
+| This computer only | `--host 127.0.0.1` | next start |
+| Local network | `--host 0.0.0.0`, LAN and VPN links | next start |
+| Cloudflare link | a `cloudflared` tunnel, published and stopped live | immediately |
+
+The entry wizard picks how a guest may get in:
+
+| Entry | What it does | Applies |
+| --- | --- | --- |
+| Anyone with the link | no admission step at all — **unsafe** outside a trusted network | now |
+| Waiting room | you admit or deny every guest before they see a file | now |
+| Selected domain only | the guest gives an email; only `gmail.com` or `vjti.ac.in` gets to ask, and you still admit | now |
+
+The domain check is a **claim**, not a sign-in: the guest types the address, the server
+checks its domain, and the request still waits for the Host. A verified OIDC gate
+(`--allow-domain`) is stronger and runs before the token when it is configured.
+
+The console saves the choice, so nothing has to be retyped:
+
+```json
+{ "reach": "lan", "entry": "domain", "allowedDomain": "vjti.ac.in" }
+```
+
+The file is `~/.codepair/setup.json` (override with `CODE_PAIR_SETUP_FILE`) and is
+applied by the daemon on its next start; explicit flags and environment variables
+always win over it. Entry mode and the tunnel are already live, so the file only
+restores them at the next start. `--claim-domain <domain>` sets the claim gate from
+the command line, and no secret is stored in the file.
+
+The guest link carries the access token. Opening it stores the token in
 `sessionStorage`; the URL fragment is cleared immediately, so the token never travels in
 query strings, `Referer` headers or access logs.
 
@@ -121,6 +171,8 @@ query strings, `Referer` headers or access logs.
 | `--token <token>` | random per start | Primary token: **owner**, or **viewer** with `--mode read-only`. 16–512 bytes, URL-safe |
 | `--editor-token <token>` | — | Extra token with editor access |
 | `--viewer-token <token>` | — | Extra token with view-only access |
+| `--no-open` | open | Don't open the Host console in the browser at startup (`CODE_PAIR_OPEN=off` does the same) |
+| `CODE_PAIR_SETUP_FILE` | `~/.codepair/setup.json` | Host startup profile written by the console: reach, domain gate, provider and client id |
 | `--no-lobby` | lobby on | Admit every authenticated guest immediately; lobby actions then return `409 LOBBY_DISABLED` |
 | `--lobby-timeout <seconds>` | `120` | Pending request lifetime, 1–3600; an unanswered request expires and may retry |
 | `--no-terminal` | terminal on | Explicit Host opt-out of remote shells |
@@ -303,6 +355,13 @@ root) and installs policy rules that keep `solution` and `solution/**` writable 
 role in that room, with everything else read-only. The owner of an interview room is also
 read-only outside `solution/` by design.
 
+Two rooms never share a root: each has its own document hub, so two guests editing one
+file would overwrite each other on save. When `path` is already the default room's root,
+the interview room gets its own bounded copy in the system temp folder instead of a 409 —
+hidden entries, symlinks, `node_modules` and build output stay behind — and the copy is
+deleted with the room. The setup window defaults to this, so an interview link is still one
+click away.
+
 ### Consent is a hard gate
 
 A candidate's first `/api/session` response carries the server's consent manifest. The
@@ -459,6 +518,7 @@ the admin token in that tab.
 | `POST /admin/api/invites/:id/revoke` | revokes one invite; redeeming it then fails closed |
 | `GET /admin/api/tokens` | which roles (`owner`, `editor`, `viewer`, `candidate`) have a token configured |
 | `POST /admin/api/tokens/:role/rotate` | returns a new token once; old token fails new requests, the role's live invites are revoked, existing sockets continue |
+| `POST /admin/api/host-seat` | mints a one-use, two-minute seat for the Host's own IDE tab in the default room; the console opens that tab with it |
 | `GET /admin/api/tunnel` | `configured`, `provider`, `running`, `publicUrl`, `cloudflaredInstalled`, `installInstructions` |
 | `GET /admin/api/events?token=…` | default room SSE: an opening `snapshot` event, then `lobby` on every change, with a 15 s heartbeat |
 | `GET /admin/api/rooms` | rooms with root, creation time, default flag and admitted participant count |
@@ -482,6 +542,12 @@ and redeems through the one intentionally unauthenticated API route,
 itself: the new token still enters the normal lobby. Invite ids are 18 random bytes
 (144 bits), URLs stay in the fragment, and the client redeems each id at most once per
 tab even under React StrictMode.
+
+The Host's own IDE uses a second unauthenticated exchange,
+`POST /api/seats/:seat/redeem`, at `?seat=` on the guest origin. A seat is minted only on
+the loopback console (`POST /admin/api/host-seat`), lives two minutes, is spent by its first
+redeem, and returns only the default room's `owner` seat. The client strips `?seat=` after
+redeeming it, so a reload or a copied IDE URL cannot replay the seat.
 
 - A role with no configured token cannot mint an invite (`409 ROLE_NOT_CONFIGURED`); owner
   invites are refused.

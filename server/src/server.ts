@@ -5,6 +5,7 @@ import os from 'node:os';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createAdminApp } from './admin/adminApp.js';
+import { HostSeatStore } from './admin/hostSeat.js';
 import { createOidcMarkerCodec, createOidcVerifier, type OidcIdentity, type OidcMarkerCodec, type OidcVerifier } from './auth/oidc.js';
 import { createOidcRouter, type OidcTokenExchange } from './auth/oidcRoutes.js';
 import {
@@ -14,6 +15,7 @@ import {
   generateToken,
   terminalBypassesRules,
   type ServerConfig,
+  type TunnelProvider,
 } from './config.js';
 import { AppError, badRequest, unauthorized, toErrorPayload } from './errors.js';
 import { mintTurnCredential } from './webrtc/turnCredentials.js';
@@ -41,7 +43,7 @@ import {
   TokenStore,
 } from './security/auth.js';
 import { CAPABILITY_GATE, requireCap } from './security/gate.js';
-import { securityHeaders } from './security/headers.js';
+import { createSecurityHeaders } from './security/headers.js';
 import { CAPABILITIES, can, type Principal } from './security/principal.js';
 import { SandboxError, type PathGuard } from './security/pathGuard.js';
 import type { Session } from './session/session.js';
@@ -54,6 +56,7 @@ import {
   type DisplaySurface,
   type IntegrityEventInput,
   type IntegrityEventType,
+  summarizeEvidence,
 } from './interview/interviewStore.js';
 
 export { CAPABILITY_GATE, requireCap };
@@ -104,6 +107,8 @@ export interface CreateServerOptions {
   authenticate?: Authenticator;
   /** Test seam: snapshot source for the admin tunnel status. */
   tunnelStatus?: () => TunnelStatus;
+  /** Live reach switch: the console may publish or stop a tunnel. */
+  setTunnel?: (provider: TunnelProvider | null) => Promise<TunnelStatus>;
   /** Test seam: clock used by the session's invite store. */
   inviteNow?: () => number;
   /** Test seam: injectable Docker probe; never installs or pulls Docker. */
@@ -201,7 +206,12 @@ export async function createCodepairServer(
       maxFileBytes: config.maxFileBytes,
       terminalEnabled: config.terminalEnabled,
       ignored,
-      lobby: { enabled: config.lobbyEnabled, timeoutMs: config.lobbyTimeoutMs },
+      lobby: {
+        enabled: config.lobbyEnabled,
+        open: config.lobbyOpen,
+        timeoutMs: config.lobbyTimeoutMs,
+        claimDomain: config.claimDomain ?? null,
+      },
       inviteNow: options.inviteNow,
       interviewSandbox,
       terminalSpawn: options.terminalSpawn,
@@ -224,6 +234,14 @@ export async function createCodepairServer(
     const formatted = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
     return `http://${formatted}:${boundPort}`;
   };
+  // The Host console is loopback-only, so the IDE it frames has to be the guest
+  // listener on loopback as well. A LAN or tunnel origin is a different address
+  // space, and the browser refuses to load that frame (it stays blank).
+  const localGuestOrigin = (): string => {
+    const host = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
+    const formatted = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    return `http://${formatted}:${boundPort}`;
+  };
 
   const oidcMarkerCodec = options.oidcMarkerCodec ?? createOidcMarkerCodec();
   const oidcVerifier = oidcEnabled
@@ -239,6 +257,7 @@ export async function createCodepairServer(
   // instance is passed only to the admin app. Guest grants are never registered
   // on it; admin routes are never mounted on the guest listener, so holding
   // `session.admin` on the guest port grants nothing there.
+  const hostSeats = new HostSeatStore();
   const adminToken = generateToken();
   const adminAuthenticator = createAuthenticator([{ token: adminToken, role: 'host' }]);
   let adminPort: number | undefined;
@@ -247,19 +266,35 @@ export async function createCodepairServer(
     authenticate: adminAuthenticator,
     port: () => adminPort ?? 0,
     terminalBypassesRules: () => terminalBypassesRules(config),
+    accessGate: () => ({
+      allowedDomain: config.allowDomain ?? null,
+      oidcProvider: config.oidcProvider ?? null,
+      lobbyEnabled: config.lobbyEnabled,
+    }),
     connections,
+    hostSeats,
     subscribeEvents,
     closeRoomEvents,
     clientDist: config.clientDist,
     tunnelStatus,
+    networkMode: () =>
+      config.host === '0.0.0.0' || config.host === '::' ? ('lan' as const) : ('loopback' as const),
+    ...(options.setTunnel ? { setTunnel: options.setTunnel } : {}),
     guestOrigin,
+    localGuestOrigin,
   });
   const adminHttpServer = http.createServer(adminApp);
 
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', false);
-  app.use(securityHeaders);
+  // The loopback Host console is the only page allowed to frame the IDE; that
+  // is how the Host's own editor tab loads here without a second listener.
+  const hostFrameOrigins = (): string[] => {
+    if (!adminPort) return [];
+    return [`http://127.0.0.1:${adminPort}`, `http://localhost:${adminPort}`];
+  };
+  app.use(createSecurityHeaders({ frameAncestors: hostFrameOrigins }));
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_request, response) => {
@@ -323,6 +358,23 @@ export async function createCodepairServer(
     response.setHeader('Cache-Control', 'no-store');
     try {
       response.json(roomOf(request).session.invites.redeem(request.params.id));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // The Host console's own IDE seat. Single use, two minutes, and it hands over
+  // the same owner token the room was created with; nothing else is granted.
+  app.post('/api/seats/:seat/redeem', (request, response, next) => {
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+      const seat = hostSeats.redeem(request.params.seat);
+      const room = sessions.get(seat.roomId);
+      const token = room?.tokens.tokenFor('owner');
+      if (!room || !token) {
+        throw new AppError(404, 'SEAT_INVALID', 'This editor seat is no longer valid. Open the host IDE again.');
+      }
+      response.json({ token, role: 'owner', roomId: room.id });
     } catch (error) {
       next(error);
     }
@@ -397,10 +449,20 @@ export async function createCodepairServer(
       mode: can(principal, 'fs.write') ? 'read-write' : 'read-only',
       rootName: path.basename(session.root) || 'project',
       roomId: room.id,
+      // Interview rooms carry the profile so the interviewer's page can open
+      // its candidate panel; a code-share room leaves it null.
+      profile: room.profile ?? null,
       version: SERVER_VERSION,
       startedAt,
       limits: { maxFileBytes: config.maxFileBytes },
       rtc: { iceServers },
+      // How a guest may get in. `claimDomain` is a self-declared filter;
+      // only the domain sign-in gate verifies an address.
+      entry: {
+        lobbyEnabled: session.lobby.enabled,
+        open: session.lobby.open,
+        claimDomain: session.lobby.claimDomain,
+      },
       ...(principal.role === 'candidate'
         ? {
             interview: {
@@ -430,6 +492,7 @@ export async function createCodepairServer(
       }
       const body = asRecord(request.body);
       const displayName = typeof body.displayName === 'string' ? body.displayName : '';
+      const email = typeof body.email === 'string' ? body.email : undefined;
       const role = guestRoleOf(principal);
       if (role === 'candidate') {
         const consented = session.interview.hasConsent(connectionId) || body.consent === true;
@@ -443,7 +506,7 @@ export async function createCodepairServer(
         if (body.consent === true) session.interview.grantConsent(connectionId);
       }
       claimConnection(connections, room.id, connectionId);
-      response.json(session.lobby.request(connectionId, displayName, role));
+      response.json(session.lobby.request(connectionId, displayName, role, email));
     }),
   );
 
@@ -456,6 +519,23 @@ export async function createCodepairServer(
     }
     claimConnection(connections, room.id, connectionId);
     response.json(session.lobby.status(connectionId, guestRoleOf(principalOf(request))));
+  });
+
+  // The interviewer's side panel: which files the candidate has opened or
+  // edited, with read/write counts, plus integrity events since the last poll.
+  // Owner and editor seats only — never the candidate — and paths and sizes
+  // only, never file content.
+  app.get('/api/interview/evidence', requireCap('fs.read'), (request, response) => {
+    const room = roomOf(request);
+    const principal = principalOf(request);
+    if (principal.role !== 'owner' && principal.role !== 'editor') {
+      throw new AppError(403, 'INTERVIEWER_ONLY', 'Only the interviewer can read the candidate evidence.');
+    }
+    const since = Number(request.query.since);
+    response.setHeader('Cache-Control', 'no-store');
+    response.json(
+      summarizeEvidence(room.session.interview.replay(), Number.isFinite(since) && since > 0 ? since : 0),
+    );
   });
 
   // The waiting room: every guest route below needs an admitted connection. The
@@ -541,7 +621,8 @@ export async function createCodepairServer(
     const input = requireString(body.path, 'path');
     const type = body.type;
     if (type !== 'file' && type !== 'directory') throw badRequest('type must be "file" or "directory".');
-    const content = body.content === undefined ? '' : requireString(body.content, 'content');
+    // An empty file is a real file: "" is valid content, unlike a path.
+    const content = body.content === undefined ? '' : optionalString(body.content, 'content');
     const entry = await session.access(principalOf(request)).create(input, type, content);
     response.status(201).json({ entry });
   }));
@@ -907,6 +988,7 @@ export async function createCodepairServer(
       closed = true;
       await sessions.disposeAll();
       connections.clear();
+      hostSeats.dispose();
       for (const client of docWss.clients) client.terminate();
       for (const client of terminalWss.clients) client.terminate();
       for (const client of signalWss.clients) client.terminate();
@@ -1106,6 +1188,12 @@ function requireString(value: unknown, field: string): string {
   return value;
 }
 
+/** A string that may be empty: a new file starts empty, a path never does. */
+function optionalString(value: unknown, field: string): string {
+  if (typeof value !== 'string') throw badRequest(`"${field}" must be a string.`);
+  return value;
+}
+
 function queryString(value: unknown, fallback: string): string {
   if (value === undefined) return fallback;
   if (typeof value !== 'string') throw badRequest('Query parameter must be a string.');
@@ -1124,6 +1212,8 @@ const INTEGRITY_EVENT_TYPES: ReadonlySet<string> = new Set([
   'fullscreen-enter',
   'fullscreen-exit',
   'paste',
+  'copy',
+  'file-open',
   'screen-share-surface',
 ]);
 const DISPLAY_SURFACES: ReadonlySet<string> = new Set(['monitor', 'window', 'browser', 'unknown']);

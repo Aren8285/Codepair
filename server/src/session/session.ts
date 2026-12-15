@@ -53,7 +53,11 @@ export interface SessionOptions {
   /** Lobby configuration; a switched-to session gets the same settings, empty state. */
   lobby?: {
     enabled: boolean;
+    /** Start open: every authenticated guest goes straight in. */
+    open?: boolean;
     timeoutMs: number;
+    /** Unverified claim gate; the console may change it live. */
+    claimDomain?: string | null;
     onChange?: () => void;
   };
   /** Guest token lookup used by invite redemption (never a token snapshot). */
@@ -130,7 +134,9 @@ export function createSession(root: string, options: SessionOptions): Session {
   });
   const lobby = new Lobby({
     enabled: options.lobby?.enabled ?? true,
+    open: options.lobby?.open ?? false,
     timeoutMs: options.lobby?.timeoutMs ?? 120_000,
+    claimDomain: options.lobby?.claimDomain ?? null,
     onChange: options.lobby?.onChange,
   });
   const invites = new InviteStore(options.inviteTokens ?? { tokenFor: () => undefined }, {

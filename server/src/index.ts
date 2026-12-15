@@ -1,8 +1,10 @@
-import { buildBanner } from './banner.js';
-import { ConfigError, parseConfig } from './config.js';
+import { spawn } from 'node:child_process';
+import { buildBanner, hostConsoleUrl } from './banner.js';
+import { ConfigError, parseConfig, type TunnelProvider } from './config.js';
 import { createCodepairServer } from './server.js';
+import { applyProfileToArgv, readSetupProfile } from './setup/setupProfile.js';
 import { startTunnel, type Tunnel } from './tunnel.js';
-import { createTunnelState, detectCloudflaredInstalled } from './tunnelStatus.js';
+import { createTunnelState, detectCloudflaredInstalled, type TunnelStatus } from './tunnelStatus.js';
 
 const HELP = `CodePair — hybrid local-host collaborative IDE
 
@@ -18,7 +20,8 @@ Options:
                             (default: random per start)
   --editor-token <token>    Extra token with editor access (not read-only)
   --viewer-token <token>    Extra token with view-only access
-  --no-lobby                Admit every authenticated guest immediately
+  --open-lobby               Admit every authenticated guest immediately (the room can still be closed)
+  --no-lobby                Disable the waiting room entirely for this start
   --lobby-timeout <sec>     Pending request lifetime, 1-3600 (default: 120)
   --allow-origin <origin>   Extra WebSocket origin allowed (repeatable)
   --no-terminal             Disable the remote terminal (explicit opt-out)
@@ -38,6 +41,7 @@ Options:
   --oidc-client-secret <s>  OAuth client secret; prefer CODE_PAIR_OIDC_CLIENT_SECRET
   --oidc-redirect-uri <url> Registered callback URL (default: public origin + /api/oidc/callback)
   --dev-client <url>        Vite dev server origin, used in the printed link
+  --no-open                 Don't open the Host console in the browser
   --quiet                   Less startup output
   --help                    Show this help
   --version                 Print the version
@@ -68,18 +72,48 @@ async function main(): Promise<void> {
     return;
   }
 
-  const config = parseConfig(argv);
+  // The Host window saves the join gate and the reach here, so the Host never
+  // has to retype flags. Explicit flags and env still win over the file.
+  const profile = await readSetupProfile();
+  const config = parseConfig(applyProfileToArgv(argv, profile));
   const tunnelState = createTunnelState(config.tunnelProvider, () => detectCloudflaredInstalled());
-  const server = await createCodepairServer(config, { tunnelStatus: () => tunnelState.status() });
-  const { port, adminPort } = await server.start();
 
   let tunnel: Tunnel | undefined;
+  let guestPort = config.port;
+  let tunnelQueue: Promise<unknown> = Promise.resolve();
+
+  // The console switches reach live: publishing or stopping a tunnel needs no
+  // restart, and the tunnel always points at the guest listener.
+  const controlTunnel = async (provider: TunnelProvider | null): Promise<TunnelStatus> => {
+    const run = async (): Promise<void> => {
+      if (tunnel) {
+        await tunnel.stop().catch(() => undefined);
+        tunnel = undefined;
+        tunnelState.setPublicUrl(null);
+      }
+      tunnelState.setProvider(provider);
+      if (provider === null) return;
+      const next = await startTunnel(provider, guestPort);
+      tunnel = next;
+      tunnelState.setPublicUrl(next.publicUrl);
+    };
+    const queued = tunnelQueue.then(run, run);
+    tunnelQueue = queued.catch(() => undefined);
+    await queued;
+    return tunnelState.status();
+  };
+
+  const server = await createCodepairServer(config, {
+    tunnelStatus: () => tunnelState.status(),
+    setTunnel: controlTunnel,
+  });
+  const { port, adminPort } = await server.start();
+  guestPort = port;
+
   if (config.tunnelProvider) {
     try {
-      tunnel = await startTunnel(config.tunnelProvider, port);
-      tunnelState.setPublicUrl(tunnel.publicUrl);
+      await controlTunnel(config.tunnelProvider);
     } catch (error) {
-      tunnelState.setPublicUrl(null);
       console.error(
         `\n  [codepair] Public tunnel unavailable: ${error instanceof Error ? error.message : String(error)}\n` +
           '  The Host is still reachable on the LAN only.\n',
@@ -94,9 +128,13 @@ async function main(): Promise<void> {
         port,
         adminPort,
         adminToken: server.admin.token,
-        tunnelUrl: tunnel?.publicUrl,
+        tunnelUrl: tunnelState.status().publicUrl ?? undefined,
       }),
     );
+    // The Host window comes first: no guest link exists until the Host picks a
+    // folder and a session type there. The console is loopback-only, and its
+    // token travels in the fragment of this URL alone.
+    if (config.openConsole) openInBrowser(hostConsoleUrl(adminPort, server.admin.token));
   }
 
   let shuttingDown = false;
@@ -116,6 +154,24 @@ async function main(): Promise<void> {
   };
   process.once('SIGINT', () => void shutdown('SIGINT'));
   process.once('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+/** Open a URL with the platform's default handler; never fatal, never logged. */
+function openInBrowser(url: string): void {
+  const [command, args] =
+    process.platform === 'darwin'
+      ? ['open', [url]]
+      : process.platform === 'win32'
+        ? ['cmd', ['/c', 'start', '', url]]
+        : ['xdg-open', [url]];
+  try {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    // A missing opener is not an error: the link is already printed.
+    child.on('error', () => undefined);
+    child.unref();
+  } catch {
+    // Ignore: the Host can open the printed link instead.
+  }
 }
 
 main().catch((error: unknown) => {

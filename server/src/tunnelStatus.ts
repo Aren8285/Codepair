@@ -39,6 +39,8 @@ export function detectCloudflaredInstalled(_env: NodeJS.ProcessEnv = process.env
 export interface TunnelState {
   status(): TunnelStatus;
   setPublicUrl(publicUrl: string | null): void;
+  /** The console can publish or stop a tunnel without restarting the daemon. */
+  setProvider(provider: TunnelProvider | null): void;
 }
 
 /** Mutable state owned by the daemon; the admin API only reads a snapshot. */
@@ -47,17 +49,21 @@ export function createTunnelState(
   detect: () => boolean = () => detectCloudflaredInstalled(),
 ): TunnelState {
   let publicUrl: string | null = null;
+  let current: TunnelProvider | null = provider ?? null;
   return {
     status(): TunnelStatus {
       const installed = detect();
       return {
-        configured: provider !== undefined,
-        provider: provider ?? null,
+        configured: current !== null,
+        provider: current,
         running: publicUrl !== null,
         publicUrl,
         cloudflaredInstalled: installed,
-        installInstructions: tunnelInstructions(provider ?? null, installed, publicUrl !== null),
+        installInstructions: tunnelInstructions(current, installed, publicUrl !== null),
       };
+    },
+    setProvider(next: TunnelProvider | null): void {
+      current = next;
     },
     setPublicUrl(next: string | null): void {
       publicUrl = next;

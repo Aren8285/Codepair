@@ -145,6 +145,15 @@ describe('HTTP API', () => {
     });
     expect(duplicate.status).toBe(409);
 
+    // An empty new file is a file: "" content must not be refused.
+    const empty = await apiJson<{ entry: { path: string } }>(current, '/api/files', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'notes/empty.md', type: 'file', content: '' }),
+    });
+    expect(empty.status).toBe(201);
+    expect(fs.readFileSync(path.join(current.root, 'notes', 'empty.md'), 'utf8')).toBe('');
+
     const traversal = await apiJson<{ error: { code: string } }>(current, '/api/files', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

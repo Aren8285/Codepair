@@ -3,6 +3,7 @@ import path from 'node:path';
 import { AppError } from '../errors.js';
 import { generateAccessToken, TokenStore } from '../security/auth.js';
 import { normalizeCandidateDir } from '../terminal/interviewSandbox.js';
+import { copyProjectForInterview, removeInterviewCopy } from '../interview/roomCopy.js';
 import type { Rule } from '../security/accessPolicy.js';
 import { SWITCH_CLOSE_CODE, SWITCH_CLOSE_REASON, type SwitchOptions, type SwitchResult } from '../session/sessionManager.js';
 import { createSession, type Session, type SessionOptions } from '../session/session.js';
@@ -29,6 +30,8 @@ export interface Room {
   /** GO 1 stub: the interview policy/seed is implemented in GO 2. */
   readonly profile?: 'interview';
   readonly candidateDir?: string;
+  /** A project copy this room owns; removed when the room is deleted. */
+  readonly temporaryRoot?: string;
 }
 
 interface MutableRoom {
@@ -41,6 +44,7 @@ interface MutableRoom {
   readonly isDefault: boolean;
   readonly profile?: 'interview';
   readonly candidateDir?: string;
+  readonly temporaryRoot?: string;
 }
 
 export interface CreateRoomOptions {
@@ -54,8 +58,21 @@ export interface RoomDisposeResult {
   flushErrors: string[];
 }
 
+/**
+ * The join gate is one host-wide choice, not one per room: the console decides
+ * it once, and every room (the main one and each interview room) follows it.
+ */
+export interface EntryGateState {
+  /** `--no-lobby` turns the waiting room off for the whole daemon. */
+  enabled: boolean;
+  /** Open: every authenticated guest goes straight in, with no admission. */
+  open: boolean;
+  /** Unverified claim gate; null when the Host does not ask for an email. */
+  claimDomain: string | null;
+}
+
 type RoomSessionOptions = Omit<SessionOptions, 'inviteTokens' | 'lobby'> & {
-  lobby?: { enabled: boolean; timeoutMs: number };
+  lobby?: { enabled: boolean; open?: boolean; timeoutMs: number; claimDomain?: string | null };
 };
 
 /**
@@ -70,6 +87,8 @@ export class RoomRegistry {
   private readonly defaultRoom: MutableRoom;
   private readonly baseOptions: RoomSessionOptions;
   private readonly onLobbyChange: (roomId: string) => void;
+  /** Live host-wide join gate; every new room is built from it. */
+  private readonly entryGate: { open: boolean; claimDomain: string | null };
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
 
@@ -82,6 +101,10 @@ export class RoomRegistry {
   ) {
     this.baseOptions = options;
     this.onLobbyChange = onLobbyChange ?? (() => {});
+    this.entryGate = {
+      open: options.lobby?.open ?? false,
+      claimDomain: options.lobby?.claimDomain ?? null,
+    };
     const session = createSession(initialRoot, this.optionsFor(defaultRoomId, defaultTokens, true));
     this.defaultRoom = this.makeRoom(defaultRoomId, session, defaultTokens, true);
     this.rooms.set(defaultRoomId, this.defaultRoom);
@@ -113,6 +136,32 @@ export class RoomRegistry {
     return this.rooms.get(room.id) === room;
   }
 
+  /** The join gate every room is following right now. */
+  entryGateState(): EntryGateState {
+    this.assertOpen();
+    return {
+      enabled: this.defaultRoom.session.lobby.enabled,
+      open: this.entryGate.open,
+      claimDomain: this.entryGate.claimDomain,
+    };
+  }
+
+  /**
+   * Apply the Host's entry choice to every open room and to every room the
+   * console creates afterwards. One choice for the whole daemon, so a new
+   * interview link can never quietly reopen a room the Host just closed.
+   */
+  applyEntry(input: { open: boolean; claimDomain: string | null }): EntryGateState {
+    this.assertOpen();
+    this.entryGate.open = input.open;
+    this.entryGate.claimDomain = input.claimDomain;
+    for (const room of this.rooms.values()) {
+      room.session.lobby.setClaimDomain(this.entryGate.claimDomain);
+      room.session.lobby.setOpen(this.entryGate.open);
+    }
+    return this.entryGateState();
+  }
+
   switchRoot(target: string, options?: SwitchOptions): Promise<SwitchResult>;
   switchRoot(roomId: string, target: string, options?: SwitchOptions): Promise<SwitchResult>;
   switchRoot(
@@ -130,13 +179,25 @@ export class RoomRegistry {
   async create(options: CreateRoomOptions): Promise<Room> {
     return this.enqueue(async () => {
       this.assertOpen();
-      const canonical = await assertSwitchable(options.root, { confirmBroad: options.confirmBroad === true });
-      this.assertRootAvailable(canonical);
+      let canonical = await assertSwitchable(options.root, { confirmBroad: options.confirmBroad === true });
 
       let id = generateRoomId();
       while (id === this.defaultRoom.id || this.rooms.has(id)) id = generateRoomId();
 
       const profile = options.profile;
+      // Two rooms never share a root: each has its own document hub, so two
+      // guests editing one file would overwrite each other on save. An interview
+      // room gets its own copy instead of refusing the link the Host picked.
+      let temporaryRoot: string | undefined;
+      if (this.rootInUse(canonical)) {
+        if (profile !== 'interview') {
+          throw new AppError(409, 'ROOM_ROOT_IN_USE', 'That project root is already open in another room.');
+        }
+        const copy = await copyProjectForInterview(canonical, id);
+        canonical = copy.root;
+        temporaryRoot = copy.root;
+      }
+
       let candidateDir: string | undefined;
       if (profile === 'interview') {
         try {
@@ -176,7 +237,7 @@ export class RoomRegistry {
           profile === 'interview' && candidateDir ? interviewRules(candidateDir) : undefined,
         ),
       );
-      const room = this.makeRoom(id, session, tokens, false, profile, candidateDir);
+      const room = this.makeRoom(id, session, tokens, false, profile, candidateDir, temporaryRoot);
       this.rooms.set(id, room);
       return room;
     });
@@ -204,6 +265,7 @@ export class RoomRegistry {
       room.signaling.dispose({ code: ROOM_CLOSE_CODE, reason: ROOM_CLOSE_REASON });
       room.session.lobby.dispose();
       room.session.interview.dispose();
+      if (room.temporaryRoot) await removeInterviewCopy(room.temporaryRoot);
       return { flushErrors };
     });
   }
@@ -220,6 +282,7 @@ export class RoomRegistry {
         room.signaling.dispose();
         room.session.lobby.dispose();
         room.session.interview.dispose();
+        if (room.temporaryRoot) await removeInterviewCopy(room.temporaryRoot);
       }),
     );
     this.rooms.clear();
@@ -270,6 +333,13 @@ export class RoomRegistry {
     interviewRules?: readonly Rule[],
   ): SessionOptions {
     const interview = profile === 'interview';
+    // A new room starts with the *host-wide* join gate, not the main room's
+    // own lobby: the console may have changed the gate while it was following
+    // another room, and an interview room created afterwards must inherit
+    // that choice instead of quietly reopening the room.
+    const enabled = initial
+      ? this.baseOptions.lobby?.enabled ?? true
+      : this.defaultRoom.session.lobby.enabled;
     return {
       ...this.baseOptions,
       hostRules: interview ? interviewRules ?? [] : initial ? this.baseOptions.hostRules : [],
@@ -278,8 +348,12 @@ export class RoomRegistry {
       ...(interview ? { interviewProfile: 'interview' as const, candidateDir } : {}),
       inviteTokens: tokens,
       lobby: {
-        enabled: this.baseOptions.lobby?.enabled ?? true,
+        enabled,
+        open: initial ? this.baseOptions.lobby?.open ?? false : this.entryGate.open,
         timeoutMs: this.baseOptions.lobby?.timeoutMs ?? 120_000,
+        claimDomain: initial
+          ? this.baseOptions.lobby?.claimDomain ?? null
+          : this.entryGate.claimDomain,
         onChange: () => this.onLobbyChange(roomId),
       },
     };
@@ -292,6 +366,7 @@ export class RoomRegistry {
     isDefault: boolean,
     profile?: 'interview',
     candidateDir?: string,
+    temporaryRoot?: string,
   ): MutableRoom {
     const moderators = new Set<string>();
     const signaling = new SignalingHub({ room: id, moderators });
@@ -305,7 +380,16 @@ export class RoomRegistry {
       isDefault,
       ...(profile ? { profile } : {}),
       ...(candidateDir ? { candidateDir } : {}),
+      ...(temporaryRoot ? { temporaryRoot } : {}),
     };
+  }
+
+  private rootInUse(root: string, exceptRoomId?: string): boolean {
+    for (const room of this.rooms.values()) {
+      if (room.id === exceptRoomId) continue;
+      if (room.session.root === root) return true;
+    }
+    return false;
   }
 
   private freshTokens(interview = false): TokenStore {
@@ -321,11 +405,8 @@ export class RoomRegistry {
   }
 
   private assertRootAvailable(root: string, exceptRoomId?: string): void {
-    for (const room of this.rooms.values()) {
-      if (room.id === exceptRoomId) continue;
-      if (room.session.root === root) {
-        throw new AppError(409, 'ROOM_ROOT_IN_USE', 'That project root is already open in another room.');
-      }
+    if (this.rootInUse(root, exceptRoomId)) {
+      throw new AppError(409, 'ROOM_ROOT_IN_USE', 'That project root is already open in another room.');
     }
   }
 

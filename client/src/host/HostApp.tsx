@@ -11,6 +11,7 @@ import {
   type HostTokenRole,
   type HostTunnelStatus,
 } from './hostApi';
+import { HostSetup } from './HostSetup';
 import { clearHostToken, loadHostToken, parseHostToken, storeHostToken } from './token';
 
 type StreamState = 'connecting' | 'live' | 'reconnecting';
@@ -34,6 +35,14 @@ export function HostApp() {
   const [inviteMaxUses, setInviteMaxUses] = useState('');
   const [inviteLink, setInviteLink] = useState('');
   const [rotated, setRotated] = useState<Partial<Record<(typeof ROLES)[number], string>>>({});
+  /** The Host window comes first, then the Host's own IDE, then the controls. */
+  const [view, setView] = useState<'setup' | 'console' | 'ide'>('setup');
+  /** One-use seat URL for the Host's own IDE tab. */
+  const [seatUrl, setSeatUrl] = useState('');
+  /** The room the current seat frames; a session switch needs a fresh seat. */
+  const [seatRoomId, setSeatRoomId] = useState('');
+  const [seatError, setSeatError] = useState('');
+  const viewDecided = useRef(false);
   const [copied, setCopied] = useState<string | null>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
   const api = useMemo(() => (token ? new HostApi(token) : null), [token]);
@@ -77,6 +86,12 @@ export function HostApp() {
     setInvites(nextInvites.invites);
     setTokenRoles(nextRoles.roles);
     setTunnel(nextTunnel);
+    // A session with links is already shareable: open the Host's own IDE. A
+    // fresh session opens the setup window instead, and creates the first link.
+    if (!viewDecided.current) {
+      viewDecided.current = true;
+      setView(nextInvites.invites.length > 0 ? 'ide' : 'setup');
+    }
   }, [api]);
 
   useEffect(() => {
@@ -93,7 +108,9 @@ export function HostApp() {
 
   useEffect(() => {
     if (!api) return;
-    const source = new EventSource(api.eventsUrl());
+    // The stream follows the room the console controls: an interview room's
+    // waiting requests never appear on the main room's stream.
+    const source = new EventSource(api.eventsUrl(info?.session.roomId));
     const apply = (event: MessageEvent) => {
       try {
         setSnapshot(JSON.parse(String(event.data)) as LobbySnapshot);
@@ -107,7 +124,42 @@ export function HostApp() {
     source.onopen = () => setStream('live');
     source.onerror = () => setStream('reconnecting');
     return () => source.close();
-  }, [api]);
+  }, [api, info?.session.roomId]);
+
+  /** Open the Host's own IDE; the room controls stay one click away. */
+  const openIde = useCallback(() => {
+    setSeatUrl('');
+    setSeatError('');
+    setView('ide');
+  }, []);
+
+  // Mint a seat every time the IDE opens: the iframe spends it once, so
+  // coming back from the controls needs a fresh one, never a replayed URL.
+  useEffect(() => {
+    if (view !== 'ide' || !api || !info) return;
+    if (seatUrl && seatRoomId === info.session.roomId) return;
+    let cancelled = false;
+    setSeatError('');
+    api
+      .hostSeat()
+      .then(({ seat }) => {
+        if (cancelled) return;
+        // Frame the loopback guest listener, never the LAN or tunnel origin:
+        // the console is loopback-only, and framing another address space is
+        // refused by the browser (a blank frame under this navbar).
+        const origin = (info.localGuestOrigin ?? info.guestOrigin).replace(/\/+$/, '');
+        setSeatRoomId(info.session.roomId);
+        setSeatUrl(`${origin}/?seat=${encodeURIComponent(seat)}`);
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setSeatError(caught instanceof Error ? caught.message : 'Could not open the host IDE.');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, info, seatRoomId, seatUrl, view]);
 
   const act = useCallback(
     async (key: string, action: () => Promise<void>) => {
@@ -244,9 +296,88 @@ export function HostApp() {
     );
   }
 
+  if (view === 'setup' && info && api) {
+    return (
+      <HostSetup
+        api={api}
+        info={info}
+        onEnter={() => {
+          openIde();
+          void refresh().catch(fail);
+        }}
+      />
+    );
+  }
+
   const waiting = snapshot.pending;
   const inside = snapshot.admitted;
   const ownerOnline = inside.filter((entry) => entry.role === 'owner').length;
+
+  if (view === 'ide') {
+    return (
+      <div className="host host--ide">
+        <header className="host__bar">
+          <div className="host__brand">
+            <span className="host__brand-mark">
+              <PairMark size={24} />
+            </span>
+            <div className="host__brand-text">
+              <span className="host__wordmark">CodePair</span>
+              <span className="host__console">Host IDE</span>
+            </div>
+          </div>
+
+          <div className="host__session">
+            <span className="host__root">{info?.session.rootName ?? '—'}</span>
+            <code className="host__path" title={info?.session.rootPath}>
+              {info?.session.rootPath ?? 'Reading the project…'}
+            </code>
+          </div>
+
+          <div className="host__bar-right">
+            <button className="button button--ghost button--small" onClick={() => setView('setup')}>
+              New link
+            </button>
+            <button className="button button--primary button--small host__controls" onClick={() => setView('console')}>
+              <Icon name="users" size={14} />
+              Room controls
+              {waiting.length > 0 ? (
+                <span className="host__count host__count--hot">{waiting.length}</span>
+              ) : null}
+            </button>
+            <span className={`host__stream host__stream--${stream}`} title="Live lobby events">
+              <span className="host__stream-dot" aria-hidden="true" />
+              {stream === 'live' ? 'Live' : stream === 'reconnecting' ? 'Reconnecting' : 'Connecting'}
+            </span>
+          </div>
+        </header>
+
+        {seatError ? (
+          <p className="host__error" role="alert">
+            <Icon name="alert" size={14} />
+            {seatError}
+          </p>
+        ) : null}
+
+        {seatUrl ? (
+          <iframe className="host__ide" id="host-ide" title="Host IDE — this project" src={seatUrl} />
+        ) : (
+          <div className="host__ideBoot">
+            <span className="hostBoot__mark">
+              <PairMark size={30} />
+            </span>
+            <p className="hostBoot__title">Opening the host IDE</p>
+            <p className="hostBoot__text">Minting a one-use seat for this tab.</p>
+            {seatError ? (
+              <button className="button button--primary" onClick={openIde}>
+                Try again
+              </button>
+            ) : null}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="host">
@@ -272,6 +403,27 @@ export function HostApp() {
         </div>
 
         <div className="host__bar-right">
+          {info && info.isDefaultRoom === false ? (
+            <button
+              className="button button--ghost button--small"
+              onClick={() =>
+                void act('room:main', async () => {
+                  if (!api) return;
+                  setInfo(await api.setActiveRoom(null));
+                  await refresh();
+                })
+              }
+              disabled={busy === 'room:main'}
+            >
+              Main room
+            </button>
+          ) : null}
+          <button className="button button--ghost button--small" onClick={openIde}>
+            Open the editor
+          </button>
+          <button className="button button--ghost button--small" onClick={() => setView('setup')}>
+            New link
+          </button>
           <span className={`host__stream host__stream--${stream}`} title="Live lobby events">
             <span className="host__stream-dot" aria-hidden="true" />
             {stream === 'live' ? 'Live' : stream === 'reconnecting' ? 'Reconnecting' : 'Connecting'}
@@ -298,10 +450,10 @@ export function HostApp() {
       ) : null}
 
       {!snapshot.enabled ? (
-        <p className="host__notice">
-          <Icon name="info" size={14} />
-          The waiting room is off (<code>--no-lobby</code>). Everyone with a token goes straight in; lock, admit and kick
-          are unavailable until the host restarts without that flag.
+        <p className="host__notice host__notice--warn">
+          <Icon name="alert" size={14} />
+          The waiting room is off, so anyone with a token goes straight in and nobody is approved here. Admit
+          and lock are unavailable until the host restarts with the waiting room on; kick still works.
         </p>
       ) : null}
 
@@ -335,6 +487,11 @@ export function HostApp() {
                       <p className="host__meta">
                         asked as {entry.tokenRole} · waiting {relative(entry.requestedAt, now)}
                       </p>
+                      {entry.claimedEmail ? (
+                        <p className="host__meta host__meta--claim">
+                          {entry.claimedEmail} · claimed, not verified
+                        </p>
+                      ) : null}
                     </div>
                     <span className={`host__badge host__badge--${entry.tokenRole}`}>{entry.tokenRole}</span>
                   </div>
@@ -426,7 +583,7 @@ export function HostApp() {
                       <button
                         className={`button button--small ${kickArm === entry.connectionId ? 'button--danger' : 'button--ghost host__deny'}`}
                         onClick={() => kick(entry)}
-                        disabled={!snapshot.enabled || busy === `kick:${entry.connectionId}`}
+                        disabled={busy === `kick:${entry.connectionId}`}
                       >
                         {kickArm === entry.connectionId ? 'Confirm kick' : 'Kick'}
                       </button>

@@ -43,6 +43,18 @@ export function clearInviteHash(): void {
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
 }
 
+const SEAT_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+
+/** Read `?seat=` once; it is stripped only after the seat is spent. */
+export function seatFromSearch(): string | null {
+  const seat = new URLSearchParams(window.location.search).get('seat');
+  return seat && SEAT_PATTERN.test(seat) ? seat : null;
+}
+
+export function clearSeatSearch(): void {
+  window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+}
+
 export function buildInviteUrl(origin: string, roomId: string, inviteId: string): string {
   return `${origin.replace(/\/+$/, '')}/room/${encodeURIComponent(roomId)}#invite=${encodeURIComponent(inviteId)}`;
 }

@@ -35,12 +35,16 @@ export interface SessionInfo {
   capabilities: Capability[];
   rootName: string;
   roomId: string;
+  /** Present on interview rooms; the candidate panel is interviewer-only. */
+  profile?: 'interview' | null;
   version: string;
   startedAt: number;
   limits: { maxFileBytes: number };
   rtc: { iceServers: IceServer[] };
   /** Candidate-only consent and interview flags. */
   interview?: CandidateInterview;
+  /** How a guest may get in; absent on an older daemon. */
+  entry?: { lobbyEnabled: boolean; open: boolean; claimDomain: string | null };
 }
 
 export type LobbyState = 'none' | 'waiting' | 'admitted' | 'denied' | 'expired' | 'withdrawn' | 'removed';
@@ -62,6 +66,8 @@ export interface LobbyEntry {
   state: string;
   tokenRole: 'owner' | 'editor' | 'viewer' | 'candidate';
   grantedRole?: 'editor' | 'viewer' | 'candidate';
+  /** Self-declared email for a domain gate; never verified. */
+  claimedEmail?: string;
 }
 
 export interface LobbySnapshot {
@@ -129,14 +135,38 @@ export type IntegrityEventType =
   | 'fullscreen-enter'
   | 'fullscreen-exit'
   | 'paste'
+  | 'copy'
+  | 'file-open'
   | 'screen-share-surface';
 
 export interface IntegrityEvent {
   type: IntegrityEventType;
+  /** Server-stamped time; absent from the tab's own outgoing reports. */
+  at?: number;
   path?: string;
-  /** Character count only; never the pasted content. */
+  /** Character count only; never the pasted or copied content. */
   size?: number;
   surface?: 'monitor' | 'window' | 'browser' | 'unknown';
+}
+
+export type FileActivityKind = 'opened' | 'edited' | 'copied' | 'pasted';
+
+/** One path the candidate has touched, with read and write counts. */
+export interface EvidenceFile {
+  path: string;
+  lastAt: number;
+  kind: FileActivityKind;
+  reads: number;
+  writes: number;
+}
+
+/** Interviewer-only view: paths, sizes and events, never file content. */
+export interface InterviewEvidence {
+  consent: { connectionId: string; acceptedAt: number }[];
+  current: EvidenceFile | null;
+  files: EvidenceFile[];
+  events: IntegrityEvent[];
+  truncated: { events: boolean; updates: boolean; snapshots: boolean };
 }
 
 /** Exchange an invite link for a real guest token. Unauthenticated by design. */
@@ -188,6 +218,53 @@ export async function redeemInvite(
   return redeemed;
 }
 
+export interface RedeemedSeat {
+  token: string;
+  role: Role;
+  roomId: string;
+}
+
+/**
+ * Exchange the Host's one-use IDE seat for the room's owner token. Minted only
+ * on the loopback console; the seat is spent by its first redeem.
+ */
+export async function redeemHostSeat(id: string, signal?: AbortSignal): Promise<RedeemedSeat> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/seats/${encodeURIComponent(id)}/redeem`, {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    throw new ApiError(0, 'NETWORK', 'Could not reach the host to open that editor.');
+  }
+
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = text.length > 0 ? JSON.parse(text) : undefined;
+  } catch {
+    body = undefined;
+  }
+
+  if (!response.ok) {
+    const payload = body as { error?: { code?: string; message?: string } } | undefined;
+    throw new ApiError(
+      response.status,
+      payload?.error?.code ?? 'HTTP_ERROR',
+      payload?.error?.message ?? 'That editor seat is no longer valid. Open the host IDE again.',
+    );
+  }
+
+  const redeemed = body as RedeemedSeat | undefined;
+  if (!redeemed || typeof redeemed.token !== 'string') {
+    throw new ApiError(500, 'INVALID_RESPONSE', 'The host returned an invalid seat response.');
+  }
+  return redeemed;
+}
+
 export class ApiClient {
   constructor(
     private readonly token: string,
@@ -199,11 +276,11 @@ export class ApiClient {
   }
 
   /** Ask the Host to let this tab in; idempotent while a request is pending. */
-  joinLobby(displayName: string, consent = false): Promise<LobbyStatus> {
+  joinLobby(displayName: string, consent = false, email?: string): Promise<LobbyStatus> {
     return this.request<LobbyStatus>('/api/lobby/join', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ displayName, ...(consent ? { consent: true } : {}) }),
+      body: JSON.stringify({ displayName, ...(consent ? { consent: true } : {}), ...(email ? { email } : {}) }),
     });
   }
 
@@ -218,6 +295,12 @@ export class ApiClient {
 
   lobbyStatus(): Promise<LobbyStatus> {
     return this.request<LobbyStatus>('/api/lobby/status');
+  }
+
+  /** Interviewer-only side panel: paths and events, never file content. */
+  interviewEvidence(since: number): Promise<InterviewEvidence> {
+    const query = since > 0 ? `?since=${encodeURIComponent(since)}` : '';
+    return this.request<InterviewEvidence>(`/api/interview/evidence${query}`);
   }
 
   tree(path = '', signal?: AbortSignal): Promise<TreeResponse> {

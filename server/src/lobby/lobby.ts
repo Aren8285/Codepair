@@ -18,6 +18,8 @@ export interface PendingJoin {
   /** Role of the token that asked; the seat can never exceed it. */
   tokenRole: LobbyRole;
   grantedRole?: SeatRole;
+  /** Self-declared email when the Host asked for a domain; never verified. */
+  claimedEmail?: string;
 }
 
 export interface AdmittedConnection {
@@ -45,7 +47,14 @@ export interface LobbyStatus {
 
 export interface LobbyOptions {
   enabled: boolean;
+  /** Start open: every authenticated guest goes straight in, the Host can close it live. */
+  open?: boolean;
   timeoutMs: number;
+  /**
+   * Unverified claim gate: guests must give an email on this domain before
+   * they can ask. This filters the queue; it never admits anyone by itself.
+   */
+  claimDomain?: string | null;
   maxPending?: number;
   /** Notifies the Host console (SSE) that something changed. */
   onChange?: () => void;
@@ -65,6 +74,17 @@ export const LOBBY_REMOVED_REASON = 'The host removed you from this session.';
 export const LOBBY_EXPIRED_REASON = 'No response from the host.';
 export const LOBBY_FULL_REASON = 'The lobby is full.';
 export const LOBBY_DISABLED_REASON = 'The lobby is disabled on this server.';
+
+/** One refusal reason for every claim, so it is not an oracle for valid emails. */
+export function claimRefusal(domain: string | null): AppError {
+  return new AppError(
+    403,
+    'EMAIL_DOMAIN_REQUIRED',
+    domain
+      ? `This session only accepts @${domain} email addresses.`
+      : 'This session needs an email address before you can ask to join.',
+  );
+}
 
 /** Client-generated per-tab id; the only thing that ties one tab's sockets together. */
 export const CONNECTION_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
@@ -91,6 +111,10 @@ export function sanitizeDisplayName(raw: unknown): string {
  */
 export class Lobby {
   private isLocked = false;
+  /** Live entry mode: when open, every authenticated guest goes straight in. */
+  private isOpen = false;
+  /** Live claim gate; null when the Host does not ask for an email. */
+  private claim: string | null;
   private readonly pending = new Map<string, PendingJoin>();
   private readonly admitted = new Map<string, AdmittedConnection>();
   private readonly settled = new Map<string, SettledState>();
@@ -99,10 +123,33 @@ export class Lobby {
 
   constructor(private readonly options: LobbyOptions) {
     this.now = options.now ?? (() => Date.now());
+    this.claim = options.claimDomain ?? null;
+    this.isOpen = options.open === true;
   }
 
   get enabled(): boolean {
     return this.options.enabled;
+  }
+
+  /** `enabled: false` (`--no-lobby`) admits directly, exactly like open does. */
+  get open(): boolean {
+    return this.isOpen || !this.options.enabled;
+  }
+
+  get claimDomain(): string | null {
+    return this.claim;
+  }
+
+  /** Host console: anyone with the link goes straight in. */
+  setOpen(open: boolean): void {
+    this.isOpen = open;
+    this.options.onChange?.();
+  }
+
+  /** Host console: ask for an email on this domain before anyone can join. */
+  setClaimDomain(domain: string | null): void {
+    this.claim = domain;
+    this.options.onChange?.();
   }
 
   get locked(): boolean {
@@ -110,24 +157,41 @@ export class Lobby {
   }
 
   /** Create (or retry) this tab's request. Throws a 4xx AppError on refusal. */
-  request(connectionId: string, displayName: string, tokenRole: LobbyRole): LobbyStatus {
+  request(
+    connectionId: string,
+    displayName: string,
+    tokenRole: LobbyRole,
+    email?: string,
+  ): LobbyStatus {
     const name = sanitizeDisplayName(displayName);
-    if (!this.options.enabled) {
-      this.connectDirect(connectionId, name, tokenRole);
-      return this.directStatus(name, tokenRole);
-    }
-
+    const claimed = normalizeEmail(email);
+    // The Host's own tabs never wait and are never asked to declare an email:
+    // the owner token bypasses the lobby, the lock and the claim gate, which
+    // exists for guests. Checking the gate first refused the Host's own IDE seat
+    // whenever the setup screen asked for an email domain.
     if (tokenRole === 'owner') {
       this.connectDirect(connectionId, name, 'owner');
       return { enabled: true, locked: this.isLocked, state: 'admitted', displayName: name };
+    }
+    // The claim gate filters the queue, it never admits: a wrong domain is
+    // refused before a request exists, and a right one still waits for the
+    // Host when the waiting room is on.
+    // A removed or declined connection stays out even when the room is open or
+    // the lobby is off: otherwise a kicked guest is back on the next request.
+    const settled = this.settled.get(connectionId);
+    if (settled === 'denied') throw new AppError(403, 'LOBBY_DENIED', LOBBY_DENIED_REASON);
+    if (settled === 'removed') throw new AppError(403, 'LOBBY_REMOVED', LOBBY_REMOVED_REASON);
+    if (this.claim !== null) {
+      if (claimed === null || !claimed.endsWith(`@${this.claim}`)) throw claimRefusal(this.claim);
+    }
+    if (!this.options.enabled || this.isOpen) {
+      this.connectDirect(connectionId, name, tokenRole);
+      return this.directStatus(name, tokenRole);
     }
 
     const admitted = this.admitted.get(connectionId);
     if (admitted) return this.statusOfAdmitted(admitted);
 
-    const settled = this.settled.get(connectionId);
-    if (settled === 'denied') throw new AppError(403, 'LOBBY_DENIED', LOBBY_DENIED_REASON);
-    if (settled === 'removed') throw new AppError(403, 'LOBBY_REMOVED', LOBBY_REMOVED_REASON);
     // Expired (or withdrawn) is retryable: the request starts over, queued.
     if (settled) this.settled.delete(connectionId);
 
@@ -136,6 +200,7 @@ export class Lobby {
     const existing = this.findPending(connectionId);
     if (existing) {
       existing.displayName = name;
+      if (claimed !== null) existing.claimedEmail = claimed;
       return this.statusOfEntry(existing);
     }
 
@@ -150,6 +215,7 @@ export class Lobby {
       requestedAt: this.now(),
       state: 'waiting',
       tokenRole,
+      ...(claimed !== null ? { claimedEmail: claimed } : {}),
     };
     this.pending.set(entry.id, entry);
     this.armTimer(entry);
@@ -159,7 +225,10 @@ export class Lobby {
 
   /** Read-only view for the waiting screen; never creates a request. */
   status(connectionId: string, tokenRole: LobbyRole): LobbyStatus {
-    if (!this.options.enabled) return this.directStatus('Guest', tokenRole);
+    const settled = this.settled.get(connectionId);
+    if (settled === 'denied') return { enabled: this.options.enabled, locked: this.isLocked, state: 'denied' };
+    if (settled === 'removed') return { enabled: this.options.enabled, locked: this.isLocked, state: 'removed' };
+    if (!this.options.enabled || this.isOpen) return this.directStatus('Guest', tokenRole);
     if (tokenRole === 'owner') {
       return { enabled: true, locked: this.isLocked, state: 'admitted', displayName: 'Owner' };
     }
@@ -167,7 +236,7 @@ export class Lobby {
     if (admitted) return this.statusOfAdmitted(admitted);
     const entry = this.findPending(connectionId);
     if (entry) return this.statusOfEntry(entry);
-    const settled = this.settled.get(connectionId);
+    // Denied and removed were answered above; what is left is retryable.
     if (settled) return { enabled: true, locked: this.isLocked, state: settled };
     return { enabled: true, locked: this.isLocked, state: 'none' };
   }
@@ -226,8 +295,9 @@ export class Lobby {
    * caller (the daemon-level registry owns the sockets), and reconnecting with
    * the same connection id is refused instead of re-queued.
    */
+  // A kick removes an admitted connection, so it stays available in every entry
+  // mode: with the room open or the lobby disabled, there is no queue to check.
   kick(connectionId: string): void {
-    this.requireEnabled();
     this.settled.set(connectionId, 'removed');
     this.admitted.delete(connectionId);
     const pending = this.findPending(connectionId);
@@ -330,6 +400,13 @@ export class Lobby {
       seat: tokenRole === 'candidate' ? 'candidate' : tokenRole === 'viewer' ? 'viewer' : 'editor',
     };
   }
+}
+
+function normalizeEmail(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().toLowerCase();
+  if (value.length === 0 || value.length > 254) return null;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? value : null;
 }
 
 function allowedSeats(role: LobbyRole): SeatRole[] {

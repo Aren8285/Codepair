@@ -17,6 +17,8 @@ export type IntegrityEventType =
   | 'fullscreen-enter'
   | 'fullscreen-exit'
   | 'paste'
+  | 'copy'
+  | 'file-open'
   | 'screen-share-surface';
 
 export type DisplaySurface = 'monitor' | 'window' | 'browser' | 'unknown';
@@ -33,6 +35,16 @@ export const CONSENT_MANIFEST: readonly ConsentItem[] = [
     id: 'paste',
     label: 'Paste events',
     detail: 'The size of pasted text and the file it was pasted into are logged. The content is never logged.',
+  },
+  {
+    id: 'copy',
+    label: 'Copy events',
+    detail: 'The size of copied text and the file it was copied from are logged. The content is never logged.',
+  },
+  {
+    id: 'file-open',
+    label: 'Files opened',
+    detail: 'Which project file this tab opens, so the interviewer can follow what you are reading and writing.',
   },
   {
     id: 'focus',
@@ -244,4 +256,72 @@ export class InterviewStore {
   dispose(): void {
     this.clear();
   }
+}
+
+export type FileActivityKind = 'opened' | 'edited' | 'copied' | 'pasted';
+
+export interface EvidenceFile {
+  readonly path: string;
+  readonly lastAt: number;
+  readonly kind: FileActivityKind;
+  readonly reads: number;
+  readonly writes: number;
+}
+
+export interface InterviewEvidence {
+  readonly consent: InterviewReplay['consent'];
+  readonly current: EvidenceFile | null;
+  readonly files: readonly EvidenceFile[];
+  readonly events: readonly IntegrityEvent[];
+  readonly truncated: ReplayTruncation;
+}
+
+export const MAX_EVIDENCE_FILES = 40;
+
+const EVENT_KIND: Partial<Record<IntegrityEventType, FileActivityKind>> = {
+  'file-open': 'opened',
+  copy: 'copied',
+  paste: 'pasted',
+};
+
+/**
+ * A lean view for the interviewer's side panel: which files the candidate has
+ * touched, with read and write counts, plus the integrity events newer than
+ * `since`. Files are aggregated over the whole session so the list does not
+ * decay; events are windowed so a short poll stays small.
+ */
+export function summarizeEvidence(replay: InterviewReplay, since = 0): InterviewEvidence {
+  const files = new Map<string, EvidenceFile>();
+  const touch = (path: string, at: number, kind: FileActivityKind, write: boolean): void => {
+    const previous = files.get(path);
+    files.set(
+      path,
+      previous === undefined
+        ? { path, lastAt: at, kind, reads: write ? 0 : 1, writes: write ? 1 : 0 }
+        : {
+            ...previous,
+            lastAt: Math.max(previous.lastAt, at),
+            kind: at >= previous.lastAt ? kind : previous.kind,
+            reads: previous.reads + (write ? 0 : 1),
+            writes: previous.writes + (write ? 1 : 0),
+          },
+    );
+  };
+
+  for (const event of replay.events) {
+    if (event.path === undefined) continue;
+    touch(event.path, event.at, EVENT_KIND[event.type] ?? 'opened', false);
+  }
+  for (const update of replay.updates) {
+    touch(update.path, update.at, 'edited', true);
+  }
+
+  const ordered = [...files.values()].sort((left, right) => right.lastAt - left.lastAt);
+  return {
+    consent: replay.consent,
+    current: ordered[0] ?? null,
+    files: ordered.slice(0, MAX_EVIDENCE_FILES),
+    events: replay.events.filter((event) => event.at > since),
+    truncated: replay.truncated,
+  };
 }

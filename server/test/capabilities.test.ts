@@ -812,6 +812,7 @@ describe('route audit', () => {
       'DELETE /api/files',
       'GET /api/file',
       'GET /api/health',
+      'GET /api/interview/evidence',
       'GET /api/lobby/status',
       'GET /api/search',
       'GET /api/session',
@@ -821,6 +822,7 @@ describe('route audit', () => {
       'POST /api/integrity',
       'POST /api/invites/:id/redeem',
       'POST /api/lobby/join',
+      'POST /api/seats/:seat/redeem',
     ]);
 
     for (const route of routes) {
@@ -831,6 +833,12 @@ describe('route audit', () => {
       if (route.path === '/api/invites/:id/redeem') {
         // Deliberately public: this is the link-to-token exchange itself.
         expect(route.gate, 'invite redemption is public by design').toBeUndefined();
+        continue;
+      }
+      if (route.path === '/api/seats/:seat/redeem') {
+        // Deliberately public: the Host's own one-use IDE seat, minted only on
+        // the loopback console and spent by its first redeem.
+        expect(route.gate, 'host seat redemption is public by design').toBeUndefined();
         continue;
       }
       if (route.path === '/api/session') {

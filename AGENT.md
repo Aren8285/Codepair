@@ -92,7 +92,13 @@ npm run build
 npm start -- --root ~/code/project --host 0.0.0.0
 ```
 
-The daemon prints a link containing the access token. Opening that link stores the
+The daemon opens the **Host console** and prints its loopback link. The console is the
+first window: the Host picks a session type (code share, review only, interview), picks
+the project folder, sees the join gate (waiting room, domain sign-in) and only then
+creates the guest link. The per-token `Open` links printed below the console skip that
+setup. `--no-open` (or `CODE_PAIR_OPEN=off`) leaves the browser alone.
+
+The guest link carries the access token. Opening that link stores the
 token in `sessionStorage`; the URL fragment is cleared immediately and the token
 never travels in query strings, Referer headers or access logs.
 
@@ -108,6 +114,7 @@ never travels in query strings, Referer headers or access logs.
 | `--token <token>` | random per start | Primary token: **owner** (or **viewer** with `--mode read-only`). 16–512 bytes, URL-safe |
 | `--editor-token <token>` | — | Extra token with editor access |
 | `--viewer-token <token>` | — | Extra token with view-only access |
+| `--no-open` | open | Don't open the Host console in the browser at startup (`CODE_PAIR_OPEN=off`) |
 | `--no-lobby` | lobby on | Admit every authenticated guest immediately; lobby actions return `409 LOBBY_DISABLED` |
 | `--lobby-timeout <seconds>` | `120` | Pending request lifetime, 1–3600 |
 | `--no-terminal` | terminal on | Explicit Host opt-out of remote shells |

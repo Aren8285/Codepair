@@ -62,6 +62,13 @@ export interface ServerConfig extends OidcSettings {
   confirmUnhide: boolean;
   /** Join approval is on unless `--no-lobby`. */
   lobbyEnabled: boolean;
+  /** Guests are admitted immediately (`--open-lobby`), but the room stays selectable. */
+  lobbyOpen: boolean;
+  /**
+   * Unverified claim gate: guests must give an email on this domain before
+   * they can ask to join. It filters the queue, it never admits anyone.
+   */
+  claimDomain?: string;
   /** A pending lobby entry expires after this long (`--lobby-timeout`). */
   lobbyTimeoutMs: number;
   iceServers: IceServerConfig[];
@@ -74,6 +81,8 @@ export interface ServerConfig extends OidcSettings {
   tunnelProvider?: TunnelProvider;
   clientDist: string;
   quiet: boolean;
+  /** Open the Host console in the browser at startup (`--no-open` disables it). */
+  openConsole: boolean;
 }
 
 export class ConfigError extends Error {
@@ -252,7 +261,12 @@ export function parseConfig(
   } catch (error) {
     throw new ConfigError(error instanceof Error ? error.message : 'Invalid --rule.');
   }
+  const claimRaw = (flagValue(flags, 'claim-domain') ?? env.CODE_PAIR_CLAIM_DOMAIN)?.trim().toLowerCase();
+  if (claimRaw !== undefined && !DOMAIN_PATTERN.test(claimRaw)) {
+    throw new ConfigError('--claim-domain must be a bare domain such as "vjti.ac.in".');
+  }
   const lobbyEnabled = flags['no-lobby'] !== true;
+  const lobbyOpen = flags['open-lobby'] === true;
   const lobbyTimeoutRaw = flagValue(flags, 'lobby-timeout');
   let lobbyTimeoutMs = 120_000;
   if (lobbyTimeoutRaw !== undefined) {
@@ -319,6 +333,8 @@ export function parseConfig(
     rules,
     confirmUnhide,
     lobbyEnabled,
+    lobbyOpen,
+    claimDomain: claimRaw,
     lobbyTimeoutMs,
     iceServers: parseIceServers(flagValue(flags, 'ice-servers') ?? env.CODE_PAIR_ICE_SERVERS),
     turnSecret,
@@ -335,6 +351,7 @@ export function parseConfig(
         path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'client', 'dist'),
     ),
     quiet: Boolean(flags.quiet),
+    openConsole: flags['no-open'] !== true && env.CODE_PAIR_OPEN !== 'off',
   };
 }
 

@@ -11,10 +11,19 @@ export interface BannerInfo {
   tunnelUrl?: string;
 }
 
+/** The loopback Host console link; its token lives only in the URL fragment. */
+export function hostConsoleUrl(adminPort: number, adminToken: string): string {
+  return `http://127.0.0.1:${adminPort}/host#admin=${adminToken}`;
+}
+
 /**
  * The startup banner. Extracted from `index.ts` so the terminal warning can be
  * asserted directly: a shell is not subject to the path access policy, and the
  * Host must not be told otherwise by silence.
+ *
+ * The Host console comes first on purpose: running CodePair opens it, and no
+ * guest link exists until the Host creates one there. The per-token links stay
+ * printed for scripted setups, but below the console and clearly labelled.
  */
 export function buildBanner(config: ServerConfig, info: BannerInfo): string {
   const displayHost = config.host === '0.0.0.0' || config.host === '::' ? 'localhost' : config.host;
@@ -28,10 +37,11 @@ export function buildBanner(config: ServerConfig, info: BannerInfo): string {
   lines.push(`  Project   ${info.root}`);
   // The Host console token is printed exactly once, in this URL fragment.
   lines.push('');
-  lines.push(`  Host console: \u001b[4mhttp://127.0.0.1:${info.adminPort}/host#admin=${info.adminToken}\u001b[0m`);
+  lines.push(`  Host console: \u001b[4m${hostConsoleUrl(info.adminPort, info.adminToken)}\u001b[0m`);
   lines.push(
     '  \u001b[38;5;242mLoopback only. The link opens the console; its token stays in that browser tab.\u001b[0m',
   );
+  lines.push('  \u001b[38;5;242mStart here: pick a project folder and a session type, then Create link.\u001b[0m');
   lines.push('');
   lines.push(`  Room      ${roomId}`);
   lines.push(`  Mode      ${config.tokens[0]?.role === 'viewer' ? 'read-only' : 'read-write'}`);
@@ -49,6 +59,7 @@ export function buildBanner(config: ServerConfig, info: BannerInfo): string {
   lines.push('');
   // One access URL per token, labelled by the role it grants. A raw token is
   // never printed outside the URL fragment (and only a generated one at all).
+  lines.push('  \u001b[38;5;242mDirect links skip the console and the session setup.\u001b[0m');
   for (const grant of config.tokens) {
     const url = createAccessUrl(info.tunnelUrl ?? localBase, grant.token, roomId);
     lines.push(`  Open      \u001b[4m${url}\u001b[0m  \u001b[38;5;242m(${grant.role})\u001b[0m`);
