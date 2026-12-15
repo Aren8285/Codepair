@@ -312,11 +312,15 @@ function applyCursorStyles(provider: DocProvider, style: HTMLStyleElement | null
     const label = JSON.stringify(user.name.slice(0, 40));
     rules.push(`.yRemoteSelection-${clientId}{background:${color}33;border-radius:2px;}`);
     rules.push(`.yRemoteSelectionHead-${clientId}{border-left:2px solid ${color};position:relative;}`);
+    // The name tag sits inside the caret's own line, to its right. Drawn above
+    // the line it would cover the previous line's text, which reads as if the
+    // remote cursor were one line off.
     rules.push(
-      `.yRemoteSelectionHead-${clientId}::after{content:${label};position:absolute;top:-1.45em;left:-1px;` +
-        `background:${color};color:#08111a;font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:10px;` +
-        `font-weight:600;line-height:1;padding:3px 5px;border-radius:3px 3px 3px 0;white-space:nowrap;` +
-        `pointer-events:none;z-index:30;}`,
+      `.yRemoteSelectionHead-${clientId}::after{content:${label};position:absolute;left:3px;top:50%;` +
+        `transform:translateY(-50%);background:${color};color:#08111a;` +
+        `font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:9.5px;font-weight:600;line-height:1;` +
+        `padding:2px 5px;border-radius:3px;white-space:nowrap;pointer-events:none;z-index:30;` +
+        `box-shadow:0 1px 5px rgba(0,0,0,0.45);}`,
     );
   });
   style.textContent = rules.join('\n');
