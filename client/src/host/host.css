@@ -14,16 +14,16 @@ body {
 
 .host {
   --host-gutter: clamp(20px, 3.2vw, 44px);
-  --host-panel: #0b141d;
-  --host-panel-raised: #0e1924;
-  --host-inset: #071018;
+  --host-panel: var(--panel);
+  --host-panel-raised: var(--panel-raised);
+  --host-inset: var(--bg-deep);
   position: relative;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
   background:
-    radial-gradient(1100px 560px at 8% -8%, rgba(111, 208, 140, 0.065), transparent 62%),
-    radial-gradient(900px 620px at 104% 6%, rgba(124, 140, 248, 0.075), transparent 58%),
+    radial-gradient(1100px 560px at 8% -8%, color-mix(in srgb, var(--ok) 6.5%, transparent), transparent 62%),
+    radial-gradient(900px 620px at 104% 6%, color-mix(in srgb, var(--accent) 7.5%, transparent), transparent 58%),
     var(--bg);
 }
 
@@ -72,8 +72,8 @@ body {
   align-items: center;
   gap: 30px;
   padding: 14px var(--host-gutter);
-  border-bottom: 1px solid rgba(34, 51, 71, 0.72);
-  background: rgba(6, 13, 20, 0.82);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   -webkit-backdrop-filter: blur(18px) saturate(130%);
   backdrop-filter: blur(18px) saturate(130%);
 }
@@ -92,8 +92,8 @@ body {
   height: 40px;
   border-radius: 11px;
   color: var(--ok);
-  background: linear-gradient(145deg, rgba(111, 208, 140, 0.13), rgba(111, 208, 140, 0.035));
-  border: 1px solid rgba(111, 208, 140, 0.24);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--ok) 13%, transparent), color-mix(in srgb, var(--ok) 3.5%, transparent));
+  border: 1px solid color-mix(in srgb, var(--ok) 24%, transparent);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
@@ -167,12 +167,12 @@ body {
   height: 7px;
   border-radius: 50%;
   background: var(--warn);
-  box-shadow: 0 0 0 3px rgba(242, 184, 128, 0.12);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 12%, transparent);
 }
 
 .host__stream--live .host__stream-dot {
   background: var(--ok);
-  box-shadow: 0 0 0 3px rgba(111, 208, 140, 0.14);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent);
   animation: hostPulse 2.6s cubic-bezier(0.32, 0.72, 0, 1) infinite;
 }
 
@@ -212,13 +212,13 @@ body {
 .host__lock:hover:not(:disabled) {
   color: var(--text);
   background: var(--panel-hover);
-  border-color: #344c64;
+  border-color: var(--line-strong);
 }
 
 .host__lock.is-locked {
   color: var(--warn);
-  border-color: rgba(242, 184, 128, 0.35);
-  background: rgba(242, 184, 128, 0.08);
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
 }
 
 .host__error,
@@ -235,14 +235,14 @@ body {
 
 .host__error {
   color: var(--danger);
-  background: rgba(242, 143, 143, 0.075);
-  border: 1px solid rgba(242, 143, 143, 0.2);
+  background: color-mix(in srgb, var(--danger) 7.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 20%, transparent);
 }
 
 .host__notice {
   color: var(--text-soft);
-  background: rgba(124, 140, 248, 0.065);
-  border: 1px solid rgba(124, 140, 248, 0.18);
+  background: color-mix(in srgb, var(--accent) 6.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .host__notice code {
@@ -274,7 +274,7 @@ body {
   border: 1px solid var(--line);
   border-radius: 18px;
   background:
-    linear-gradient(180deg, rgba(17, 30, 43, 0.58), rgba(8, 15, 22, 0.42)),
+    linear-gradient(180deg, color-mix(in srgb, var(--panel-hover) 58%, transparent), color-mix(in srgb, var(--bg) 42%, transparent)),
     var(--host-panel);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.025),
@@ -284,8 +284,8 @@ body {
 
 .host__col--inside {
   background:
-    radial-gradient(520px 180px at 100% 0%, rgba(111, 208, 140, 0.045), transparent 70%),
-    linear-gradient(180deg, rgba(17, 30, 43, 0.58), rgba(8, 15, 22, 0.42)),
+    radial-gradient(520px 180px at 100% 0%, color-mix(in srgb, var(--ok) 4.5%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--panel-hover) 58%, transparent), color-mix(in srgb, var(--bg) 42%, transparent)),
     var(--host-panel);
 }
 
@@ -320,7 +320,7 @@ body {
 }
 
 .host__count--hot {
-  background: rgba(124, 140, 248, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--accent-strong);
 }
 
@@ -338,7 +338,7 @@ body {
   padding: 14px;
   border-radius: 13px;
   border: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(17, 30, 43, 0.72), rgba(11, 20, 29, 0.8));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel-hover) 72%, transparent), color-mix(in srgb, var(--panel) 80%, transparent));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
   transition:
     border-color 160ms cubic-bezier(0.32, 0.72, 0, 1),
@@ -346,14 +346,14 @@ body {
 }
 
 .host__card:hover {
-  border-color: #263a4f;
+  border-color: var(--line-strong);
 }
 
 .host__card--inside {
-  border-color: rgba(111, 208, 140, 0.14);
+  border-color: color-mix(in srgb, var(--ok) 14%, transparent);
   background:
-    linear-gradient(180deg, rgba(111, 208, 140, 0.055), transparent 72%),
-    linear-gradient(180deg, rgba(17, 30, 43, 0.72), rgba(11, 20, 29, 0.8));
+    linear-gradient(180deg, color-mix(in srgb, var(--ok) 5.5%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--panel-hover) 72%, transparent), color-mix(in srgb, var(--panel) 80%, transparent));
 }
 
 .host__card-top {
@@ -377,17 +377,17 @@ body {
 }
 
 .host__avatar--owner {
-  background: rgba(242, 184, 128, 0.12);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
   color: var(--warn);
 }
 
 .host__avatar--editor {
-  background: rgba(124, 140, 248, 0.14);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent-strong);
 }
 
 .host__avatar--viewer {
-  background: rgba(118, 199, 232, 0.12);
+  background: color-mix(in srgb, var(--info) 12%, transparent);
   color: #8fd4ee;
 }
 
@@ -427,23 +427,23 @@ body {
 }
 
 .host__badge--editor {
-  background: rgba(124, 140, 248, 0.14);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent-strong);
 }
 
 .host__badge--candidate {
   color: var(--accent-strong, #b9b3ff);
-  border-color: rgba(124, 140, 248, 0.35);
-  background: rgba(124, 140, 248, 0.12);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .host__badge--viewer {
-  background: rgba(118, 199, 232, 0.12);
+  background: color-mix(in srgb, var(--info) 12%, transparent);
   color: #8fd4ee;
 }
 
 .host__badge--owner {
-  background: rgba(242, 184, 128, 0.14);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
   color: var(--warn);
 }
 
@@ -461,13 +461,13 @@ body {
 
 .host__deny {
   color: var(--danger);
-  border-color: rgba(242, 143, 143, 0.24);
+  border-color: color-mix(in srgb, var(--danger) 24%, transparent);
 }
 
 .host__deny:hover:not(:disabled) {
   color: var(--danger-strong);
-  background: rgba(242, 143, 143, 0.07);
-  border-color: rgba(242, 143, 143, 0.38);
+  background: color-mix(in srgb, var(--danger) 7%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
 }
 
 .host__card-foot {
@@ -477,7 +477,7 @@ body {
   white-space: nowrap;
   font-family: var(--mono);
   font-size: 10px;
-  color: #53647a;
+  color: var(--muted);
 }
 
 .host__owner-note {
@@ -493,10 +493,10 @@ body {
   min-height: 280px;
   margin: 14px;
   padding: 34px 24px;
-  border: 1px solid rgba(34, 51, 71, 0.7);
+  border: 1px solid color-mix(in srgb, var(--line-strong) 70%, transparent);
   border-radius: 14px;
   background:
-    radial-gradient(380px 180px at 50% 0%, rgba(124, 140, 248, 0.05), transparent 72%),
+    radial-gradient(380px 180px at 50% 0%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 72%),
     var(--host-inset);
   text-align: center;
 }
@@ -612,7 +612,7 @@ body {
   border: 1px solid var(--line);
   border-radius: 17px;
   background:
-    linear-gradient(180deg, rgba(17, 30, 43, 0.62), rgba(8, 15, 22, 0.46)),
+    linear-gradient(180deg, color-mix(in srgb, var(--panel-hover) 62%, transparent), color-mix(in srgb, var(--bg) 46%, transparent)),
     var(--host-panel);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.025),
@@ -696,14 +696,14 @@ body {
 }
 
 .host__field input::placeholder {
-  color: #53647a;
+  color: var(--muted);
 }
 
 .host__field input:focus,
 .host__field select:focus {
   outline: none;
-  border-color: rgba(124, 140, 248, 0.72);
-  box-shadow: 0 0 0 3px rgba(124, 140, 248, 0.12);
+  border-color: color-mix(in srgb, var(--accent) 72%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .host__invite-form .button {
@@ -718,9 +718,9 @@ body {
   gap: 10px;
   padding: 11px;
   margin-bottom: 13px;
-  border: 1px solid rgba(111, 208, 140, 0.24);
+  border: 1px solid color-mix(in srgb, var(--ok) 24%, transparent);
   border-radius: 11px;
-  background: rgba(111, 208, 140, 0.06);
+  background: color-mix(in srgb, var(--ok) 6%, transparent);
 }
 
 .host__link code,
@@ -818,7 +818,7 @@ body {
   width: 144px;
   height: 144px;
   border-radius: 10px;
-  background: #eef3f8;
+  background: var(--text);
 }
 
 .hostQr--pending {
@@ -858,7 +858,7 @@ body {
   max-width: 1600px;
   margin: 34px auto 0;
   padding: 14px var(--host-gutter) 24px;
-  border-top: 1px solid rgba(22, 34, 47, 0.7);
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   color: #4d5c6f;
   font-size: 11px;
 }
@@ -879,7 +879,7 @@ body {
   place-items: center;
   padding: 24px;
   background:
-    radial-gradient(700px 400px at 50% -10%, rgba(111, 208, 140, 0.07), transparent 60%),
+    radial-gradient(700px 400px at 50% -10%, color-mix(in srgb, var(--ok) 7%, transparent), transparent 60%),
     var(--bg);
 }
 
@@ -1940,4 +1940,156 @@ body {
 
 .host__controls .host__count {
   margin: 0;
+}
+/* Startup choices stay above the live host controls. */
+.host-start { margin-bottom: 28px; }
+.host-start__intro h1 { margin: 8px 0; font-size: clamp(24px, 4vw, 36px); letter-spacing: -.035em; }
+.host-start__intro > p:last-child { color: var(--muted); margin-bottom: 22px; line-height: 1.6; }
+.host-start__options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 14px; }
+.host-start__options article { display: flex; flex-direction: column; align-items: flex-start; padding: 20px; border: 1px solid var(--line); background: var(--panel); border-radius: 14px; min-width: 0; }
+.host-start__options article > svg { color: var(--accent); }
+.host-start h2 { font-size: 17px; margin: 14px 0 6px; }
+.host-start__options p, .host-start__share p { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 0 0 18px; }
+.host-start__options .button { margin-top: auto; text-decoration: none; }
+.host-start__share { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; padding: 20px; margin-top: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+.host-start__share > div:last-child { flex: 1 1 220px; min-width: 0; }
+.host-start__share input { margin-bottom: 10px; }
+
+/* Session navigation */
+.host:not(.host--ide) .host__bar {background:#fffdf8f7;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.setup-jumps {display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
+.setup-jumps a {display:flex;align-items:center;gap:7px;background:var(--panel);text-decoration:none;border:1px solid var(--line);border-radius:12px;padding:8px 12px 8px 8px;color:var(--ink);font-size:13px;font-weight:600}
+.setup-jumps span {display:grid;place-items:center;width:26px;height:26px;background:var(--peach);border-radius:50%}
+.setup-jumps a:last-child span {background:var(--coral)}
+.setup-jumps a:hover {background:var(--apricot)}
+.setup__fieldset {scroll-margin-top:110px;min-width:0;box-shadow:0 6px 18px #583d2508}
+.setup__fieldset:target {border-color:var(--accent)}
+.setup .setup__legend {font-size:16px;text-transform:none;color:var(--text);letter-spacing:-.02em;font-weight:650}
+.setup .setup__kind.is-selected {background:var(--lemon);border-color:#87722f;box-shadow:inset 0 0 0 1px #87722f}
+.setup .setup__kind:has(input:focus-visible) {outline:3px solid var(--accent);outline-offset:4px}
+.setup__kind.is-selected .setup__kind-title {color:var(--ink)}
+@media(max-width:700px) {
+  .setup__fieldset {scroll-margin-top:160px}
+  .setup-jumps a {flex:1 0 auto}
+  .host:not(.host--ide) .host__bar-right {flex-wrap:wrap}
+  .setup .setup__kinds {grid-template-columns:minmax(0,1fr)}
+}
+
+/* Bound the host workspace and dock participant controls beside the editor. */
+.host__workspace {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.host__workspace > .host__ide {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  width: 0;
+}
+
+.host__workspace > .room-people {
+  position: relative;
+  inset: auto;
+  order: 1;
+  flex: 0 0 360px;
+  width: 360px;
+  max-height: 100%;
+  margin: 0;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+  box-shadow: none;
+  overscroll-behavior: contain;
+}
+
+/* Keep both host views on the same grid, without inherited row assignments. */
+.host--ide .host__bar-right,
+.host--console .host__bar-right {
+  min-width: 0;
+  gap: 10px;
+}
+
+.host--console .host__count {
+  margin-top: 0;
+}
+
+/* Long rosters scroll inside their cards instead of pushing access tools down. */
+.host--console .host__list {
+  max-height: min(52dvh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  align-content: start;
+}
+
+.host--console .host-start__options article {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+}
+
+.host--console .host-start h2 {
+  margin: 0;
+}
+
+.host--console .host-start__options .button {
+  margin: 0 0 0 auto;
+}
+
+@media (max-width: 1180px) {
+  .host--console .host__bar,
+  .host--ide .host__bar {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 12px 18px;
+  }
+
+  .host--console .host__session,
+  .host--ide .host__session {
+    grid-area: 1 / 2;
+    padding: 0;
+    border: 0;
+  }
+
+  .host--console .host__bar-right,
+  .host--ide .host__bar-right {
+    grid-area: 2 / 1 / auto / -1;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
+/* On narrow screens the panel overlays, leaving the editor its full width. */
+@media (max-width: 900px) {
+  .host__workspace > .room-people {
+    position: absolute;
+    inset: 12px 12px 12px auto;
+    width: min(360px, calc(100% - 24px));
+    max-height: calc(100% - 24px);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: 0 12px 36px #0003;
+  }
+}
+
+@media (max-width: 600px) {
+  .host--console .host-start__options article {
+    flex-wrap: wrap;
+  }
+
+  .host--console .host-start__options .button {
+    margin-left: 0;
+  }
+
+  .host--ide .host__bar-right .button,
+  .host--console .host__bar-right .button,
+  .host__workspace > .room-people :is(.button, .icon-button, select) {
+    min-height: 44px;
+    height: auto;
+  }
 }

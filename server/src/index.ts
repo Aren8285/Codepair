@@ -1,3 +1,4 @@
+import { readyCloudflare, waitForCloudflare } from './cloudflareReady.js';
 import { spawn } from 'node:child_process';
 import { buildBanner, hostConsoleUrl } from './banner.js';
 import { ConfigError, parseConfig, type TunnelProvider } from './config.js';
@@ -86,6 +87,10 @@ async function main(): Promise<void> {
   // restart, and the tunnel always points at the guest listener.
   const controlTunnel = async (provider: TunnelProvider | null): Promise<TunnelStatus> => {
     const run = async (): Promise<void> => {
+      if (provider === 'cloudflare' && tunnel?.provider === 'cloudflare' && tunnel.active?.() !== false) {
+        await waitForCloudflare(tunnel, fetch, undefined, false);
+        return;
+      }
       if (tunnel) {
         await tunnel.stop().catch(() => undefined);
         tunnel = undefined;
@@ -93,7 +98,9 @@ async function main(): Promise<void> {
       }
       tunnelState.setProvider(provider);
       if (provider === null) return;
-      const next = await startTunnel(provider, guestPort);
+      const next = provider === 'cloudflare'
+        ? await readyCloudflare(() => startTunnel('cloudflare',guestPort))
+        : await startTunnel(provider, guestPort);
       tunnel = next;
       tunnelState.setPublicUrl(next.publicUrl);
     };
@@ -104,7 +111,10 @@ async function main(): Promise<void> {
   };
 
   const server = await createCodepairServer(config, {
-    tunnelStatus: () => tunnelState.status(),
+    tunnelStatus: () => {
+      if (tunnel?.active?.() === false) tunnelState.setPublicUrl(null);
+      return tunnelState.status();
+    },
     setTunnel: controlTunnel,
   });
   const { port, adminPort } = await server.start();

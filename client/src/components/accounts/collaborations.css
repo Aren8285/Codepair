@@ -1,0 +1,17 @@
+
+.collab-summary,.collab-action {display:block;margin:18px 0;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--panel-raised);font-size:14px;overflow-wrap:anywhere}
+.collab-summary,.collab-action a {color:var(--accent-strong);text-underline-offset:3px}
+.collab-buttons,.collab-inbox .comparison-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.collab-inbox .comparison-row {overflow-wrap:anywhere;padding:14px 0;margin:0}
+.collab-inbox .comparison-row:first-child {border:0;padding-top:0}
+.collab-inbox .comparison-row h2 {margin:0}
+.collab-inbox .accounts-help {margin-bottom:12px}
+.collab-inbox .comparison-row span {min-width:0}
+.collab-state {border-radius:9px;background:var(--apricot);color:var(--ink);padding:6px 10px;font-size:13px}
+.collab-state.accepted {background:var(--lemon)}
+.collab-state.declined {background:var(--peach)}
+.collab-action .button {height:auto;white-space:normal}
+
+.project-invite {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;width:100%;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--panel-raised)}
+.project-invite span {flex:1 1 180px;overflow-wrap:anywhere}
+.collab-inbox article>span {flex:1 1 140px}

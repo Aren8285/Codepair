@@ -1,3 +1,4 @@
+import { ThemeToggle } from '../ThemeToggle';
 import { Icon, PairMark } from './Icon';
 import type { AccessMode } from '../lib/api';
 import type { ConnectionState } from '../lib/docProvider';
@@ -9,6 +10,10 @@ interface TopBarProps {
   mode: AccessMode;
   connection: ConnectionState | 'ready';
   participants: Participant[];
+  roomParticipantCount: number;
+  waitingCount: number;
+  peopleOpen: boolean;
+  onTogglePeople: () => void;
   terminalOpen: boolean;
   terminalEnabled: boolean;
   sidebarOpen: boolean;
@@ -21,7 +26,7 @@ interface TopBarProps {
   onOpenShare: () => void;
   onToggleTerminal: () => void;
   onOpenHelp: () => void;
-  onLock: () => void;
+  onExit: () => void;
 }
 
 const connectionLabel: Record<ConnectionState | 'ready', string> = {
@@ -39,6 +44,10 @@ export function TopBar({
   mode,
   connection,
   participants,
+  roomParticipantCount,
+  waitingCount,
+  peopleOpen,
+  onTogglePeople,
   terminalOpen,
   terminalEnabled,
   sidebarOpen,
@@ -51,7 +60,7 @@ export function TopBar({
   onOpenShare,
   onToggleTerminal,
   onOpenHelp,
-  onLock,
+  onExit,
 }: TopBarProps) {
   const others = participants.filter((participant) => !participant.self);
   const visible = others.slice(0, 3);
@@ -123,6 +132,13 @@ export function TopBar({
         </span>
 
         <div className="topbar__actions">
+          {window.self === window.top && <ThemeToggle />}
+          <button className={`icon-button topbar__people${peopleOpen ? ' is-active' : ''}`} onClick={onTogglePeople}
+            aria-label={`Participants (${roomParticipantCount})${waitingCount ? `, ${waitingCount} waiting` : ''}`}
+            aria-expanded={peopleOpen} title="Participants and waiting room">
+            <Icon name="users" size={17} /><span>{roomParticipantCount}</span>
+            {waitingCount > 0 && <b className="topbar__waiting-count">{waitingCount}</b>}
+          </button>
           <button className="icon-button" onClick={onOpenSearch} aria-label="Quick open file" title="Quick open (⌘/Ctrl P)">
             <Icon name="search" size={17} />
           </button>
@@ -166,8 +182,8 @@ export function TopBar({
           >
             <Icon name="info" size={17} />
           </button>
-          <button className="icon-button topbar__lock" onClick={onLock} aria-label="Lock session" title="Lock session">
-            <Icon name="lock" size={16} />
+          <button className="button button--ghost topbar__exit" onClick={onExit} aria-label="Exit room" title="Exit to home">
+            <Icon name="logout" size={16} /><span>Exit</span>
           </button>
         </div>
       </div>

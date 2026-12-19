@@ -12,7 +12,9 @@ const MAX_ENTRIES = 500;
  * confirmation: `/usr/local/proj` and `/private/tmp/site` are ordinary
  * projects. Both sides are realpathed, so `/etc` still matches `/private/etc`.
  */
-const DEFAULT_SYSTEM_DIRS = ['/etc', '/usr', '/bin', '/sbin', '/var', '/System', '/Library', '/private', '/dev', '/proc'];
+const DEFAULT_SYSTEM_DIRS = process.platform === 'win32'
+  ? [process.env.SystemRoot, process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramData].filter((dir): dir is string => !!dir)
+  : ['/etc', '/usr', '/bin', '/sbin', '/var', '/System', '/Library', '/private', '/dev', '/proc'];
 
 /** Credential directories: the directory itself and everything beneath it. */
 const CREDENTIAL_DIR_NAMES = ['.ssh', '.aws', '.gnupg', '.config'];

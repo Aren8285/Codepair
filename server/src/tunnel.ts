@@ -5,6 +5,7 @@ export interface Tunnel {
   publicUrl: string;
   provider: TunnelProvider;
   stop(): Promise<void>;
+  active?: () => boolean;
 }
 
 interface TunnelCommand {
@@ -39,9 +40,13 @@ function commandFor(provider: TunnelProvider, port: number): TunnelCommand {
  * as LAN access: the public link still needs the token hash. Tunnel
  * credentials belong to the CLI's own config and are never read here.
  */
-export async function startTunnel(provider: TunnelProvider, port: number, logger: Pick<Console, 'error'> = console): Promise<Tunnel> {
+export async function startTunnel(provider: TunnelProvider, port: number, logger: Pick<Console, 'error'> = console, comparisonOnly = false): Promise<Tunnel> {
   const spec = commandFor(provider, port);
-  const child = spawn(spec.command, spec.args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  if (comparisonOnly && provider === 'ngrok') {
+    spec.args = ['http', `http://127.0.0.1:${port}`, '--inspect=false', '--log', 'stdout'];
+    spec.urlPattern = /https:\/\/[a-z0-9-]+\.ngrok(?:-free)?\.(?:dev|app)\b/;
+  }
+  const child = spawn(spec.command, spec.args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   let stopped = false;
 
@@ -86,7 +91,7 @@ export async function startTunnel(provider: TunnelProvider, port: number, logger
     throw error;
   });
 
-  return { publicUrl, provider, stop };
+  return { publicUrl, provider, stop, active: () => !stopped && child.exitCode === null && child.signalCode === null };
 }
 
 async function terminate(child: ChildProcess): Promise<void> {

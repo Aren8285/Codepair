@@ -1,3 +1,4 @@
+import { ThemeToggle } from '../ThemeToggle';
 import { useEffect, useRef, useState } from 'react';
 import { Icon, PairMark } from './Icon';
 
@@ -39,7 +40,7 @@ export function EntrySplash({
           <span className="consent__mark">
             <PairMark size={26} />
           </span>
-          <span className="consent__wordmark">CodePair</span>
+          <span className="consent__wordmark">CodePair</span><ThemeToggle />
         </div>
 
         <p className="consent__eyebrow">

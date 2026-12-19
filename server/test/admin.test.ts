@@ -69,7 +69,7 @@ function makeTree(): string {
   }
   fs.writeFileSync(path.join(dir, 'file.txt'), 'not a directory\n');
   fs.writeFileSync(path.join(dir, '.dotfile'), 'hidden file\n');
-  fs.symlinkSync(path.join(dir, 'alpha'), path.join(dir, 'link-to-alpha'), 'dir');
+  fs.symlinkSync(path.join(dir, 'alpha'), path.join(dir, 'link-to-alpha'), process.platform === 'win32' ? 'junction' : 'dir');
   return dir;
 }
 
@@ -494,7 +494,12 @@ describe('folder picker', () => {
     async () => {
       const tree = makeTree();
       const locked = path.join(tree, 'locked');
-      fs.chmodSync(locked, 0o000);
+      const access = fs.promises.access;
+      const denied = process.platform === 'win32' ? vi.spyOn(fs.promises,'access').mockImplementation(async (file,mode) => {
+        if (String(file) === locked) throw Object.assign(new Error('Access denied'),{code:'EACCES'});
+        return access(file,mode);
+      }) : undefined;
+      if (!denied) fs.chmodSync(locked, 0o000);
       current = await startTestServer({ files: { 'a.txt': 'x\n' } });
 
       try {
@@ -503,7 +508,7 @@ describe('folder picker', () => {
         expect(entry).toBeDefined();
         expect(entry!.readable).toBe(false);
       } finally {
-        fs.chmodSync(locked, 0o700);
+        if (denied) denied.mockRestore(); else fs.chmodSync(locked, 0o700);
       }
     },
   );

@@ -66,6 +66,8 @@ export async function startTestServer(
     sandboxProbe?: (image: string) => Promise<InterviewSandboxStatus>;
     /** Test seams for the two terminal spawn paths. */
     terminalSpawn?: TerminalSpawn;
+    accountNow?: () => number;
+    githubFetch?: typeof fetch;
     sandboxSpawn?: TerminalSpawn;
     /** Test seams for the local OIDC flow. */
     oidcVerifier?: OidcVerifier;
@@ -99,6 +101,7 @@ export async function startTestServer(
     [
       '--root',
       root,
+      '--data-dir', path.join(base, 'accounts'),
       '--port',
       '0',
       ...(options.lobby ? [] : ['--no-lobby']),
@@ -119,6 +122,8 @@ export async function startTestServer(
 
   const tunnelStatus = options.tunnelStatus;
   const server = await createCodepairServer(config, {
+    accountNow: options.accountNow,
+    githubFetch: options.githubFetch,
     ...(options.authOverride ? { authenticate: options.authOverride } : {}),
     ...(tunnelStatus === undefined
       ? {}
@@ -195,7 +200,7 @@ export async function startTestServer(
     },
     cleanup: async () => {
       await server.close();
-      fs.rmSync(base, { recursive: true, force: true });
+      await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     },
   };
 }

@@ -19,7 +19,7 @@ afterEach(async () => {
   }
   await current?.cleanup();
   current = undefined;
-  for (const dir of fixtures.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of fixtures.splice(0)) await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 });
 
 function fixture(files: Record<string, string> = {}): string {

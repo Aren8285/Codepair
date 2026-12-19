@@ -1,3 +1,4 @@
+import type { ProjectInvites } from '../accounts/projectInvites.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -35,6 +36,7 @@ const FORWARDED_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'forwarded', '
 const ADMIN_JSON_LIMIT = '16kb';
 
 export interface AdminAppOptions {
+  projects?: () => ProjectInvites;
   sessions: RoomRegistry;
   /**
    * Built from a single grant for the Host console. Guest grants are never
@@ -254,7 +256,26 @@ export function createAdminApp(options: AdminAppOptions): express.Express {
   });
 
   app.post('/admin/api/invites', requireCap('session.admin'), (request, response) => {
-    response.status(201).json({ invite: createInvite(activeRoom().session, request.body) });
+    const room=activeRoom();
+    const session=room.session;
+    if (request.body?.project !== undefined) {
+      const {ticket,login,sessionId,online}=asRecord(request.body.project);
+      if (online && (!options.tunnelStatus().running || options.tunnelStatus().provider!=='cloudflare'))
+        throw new AppError(409,'CLOUDFLARE_OFFLINE','Cloudflare is offline. Please try again.');
+      const {role,ttlMinutes,maxUses}=request.body;
+      if (!options.projects || session.id!==sessionId || !['viewer','editor'].includes(role) ||
+          maxUses!==1 || !Number.isInteger(ttlMinutes) || ttlMinutes<1 || ttlMinutes>10080) {
+        throw new AppError(409,'PROJECT_CHANGED','Check the project, role and expiry before inviting.');
+      }
+      const invite=options.projects().deliver(ticket,login,{
+        name:path.basename(session.root)||'Project',roomId:room.id,origin:options.guestOrigin,
+        create:()=>createInvite(session,request.body),
+        current:id=>options.sessions.get(room.id)?.session===session ? session.invites.get(id) : undefined,
+      });
+      response.status(201).json({invite});
+      return;
+    }
+    response.status(201).json({ invite: createInvite(session, request.body) });
   });
 
   app.post('/admin/api/invites/:id/revoke', requireCap('session.admin'), (request, response) => {

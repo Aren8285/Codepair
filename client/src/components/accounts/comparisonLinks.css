@@ -1,0 +1,12 @@
+.comparison-links .text-input { width:100%; min-width:0; }
+.comparison-links .compatibility-factors, .comparison-links .compatibility-shared, .comparison-links .compatibility-evidence {grid-template-columns:minmax(0,1fr)}
+.comparison-weights {display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px}
+.comparison-weights span {font-size:12px;color:var(--muted);padding:6px 9px;border-radius:8px;border:1px solid var(--line)}
+.comparison-weights b {color:var(--accent);font-weight:600}
+.comparison-share {margin:20px 0}
+.comparison-share .account-actions {margin:10px 0}
+.comparison-share a {text-decoration:none}
+.comparison-row {display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:16px;margin-top:16px;border-top:1px solid var(--line);font-size:14px}
+.comparison-row small {display:block;color:var(--muted);margin-top:5px}
+.comparison-row + select {margin-top:12px}
+.comparison-links .compatibility-result-heading {flex-wrap:wrap}

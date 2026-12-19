@@ -4,10 +4,13 @@ import type { ApiClient, FileEntry, SearchResponse } from '../lib/api';
 import { describeApiError } from '../lib/api';
 import { baseName } from '../lib/language';
 import { buildShareUrl } from '../lib/token';
+import { copyText } from '../lib/clipboard';
 import { Modal } from './Modal';
 import { Icon } from './Icon';
 
 interface ShareDialogProps {
+  isOwner: boolean;
+  terminalEnabled: boolean;
   token: string;
   roomId: string;
   rootName: string;
@@ -17,7 +20,7 @@ interface ShareDialogProps {
   onToast: (kind: 'success' | 'error' | 'info' | 'warning', message: string, detail?: string) => void;
 }
 
-export function ShareDialog({ token, roomId, rootName, readOnly, onClose, onLock, onToast }: ShareDialogProps) {
+export function ShareDialog({ isOwner, terminalEnabled, token, roomId, rootName, readOnly, onClose, onLock, onToast }: ShareDialogProps) {
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [revealed, setRevealed] = useState(false);
@@ -48,27 +51,7 @@ export function ShareDialog({ token, roomId, rootName, readOnly, onClose, onLock
   useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
 
   const copy = async () => {
-    let success = false;
-    try {
-      await navigator.clipboard.writeText(url);
-      success = true;
-    } catch {
-      success = false;
-    }
-    if (!success) {
-      const textarea = document.createElement('textarea');
-      textarea.value = url;
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.append(textarea);
-      textarea.select();
-      try {
-        success = document.execCommand('copy');
-      } catch {
-        success = false;
-      }
-      textarea.remove();
-    }
+    const success = await copyText(url);
     if (success) {
       setCopied(true);
       onToast('success', 'Room link copied');
@@ -89,7 +72,7 @@ export function ShareDialog({ token, roomId, rootName, readOnly, onClose, onLock
       footer={
         <>
           <button className="button button--ghost button--danger-text" onClick={onLock}>
-            <Icon name="lock" size={14} /> Lock session
+            <Icon name="logout" size={14} /> Disconnect
           </button>
           <button className="button button--primary" onClick={onClose}>Done</button>
         </>
@@ -112,7 +95,8 @@ export function ShareDialog({ token, roomId, rootName, readOnly, onClose, onLock
         </div>
 
         <div className="share__details">
-          <label className="field-label" htmlFor="share-link">Room link</label>
+          {isOwner && <p className="share__approval"><Icon name="lock" size={15} /> Private host link. Use the host console to create a guest invite.</p>}
+          <label className="field-label" htmlFor="share-link">{isOwner ? 'Private host link' : 'Room link'}</label>
           <div className="share__link-row">
             <input
               id="share-link"
@@ -135,7 +119,7 @@ export function ShareDialog({ token, roomId, rootName, readOnly, onClose, onLock
             <p>
               {readOnly
                 ? 'Anyone with this link can read the project. Editing and the terminal are disabled.'
-                : 'Anyone with this link can edit files, join calls, and open a terminal on this host.'}
+                : terminalEnabled ? 'Anyone with this link can edit files, join calls, and open a terminal on this host.' : 'This link grants editing and calls. The terminal is disabled.'}
             </p>
           </div>
 

@@ -230,7 +230,7 @@ export class HostApi {
     return this.request('/admin/api/invites');
   }
 
-  createInvite(input: { role: 'editor' | 'viewer' | 'candidate'; ttlMinutes: number | null; maxUses: number | null }): Promise<{
+  createInvite(input: { project?: {ticket:string;login:string;sessionId:string;online?:boolean}; role: 'editor' | 'viewer' | 'candidate'; ttlMinutes: number | null; maxUses: number | null }): Promise<{
     invite: HostInvite;
   }> {
     return this.request('/admin/api/invites', {

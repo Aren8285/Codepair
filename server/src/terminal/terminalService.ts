@@ -148,6 +148,7 @@ export class TerminalService {
           rows: 24,
           cwd: this.guard.root,
           env: this.setup.env,
+
         });
       } catch (error) {
         this.logger.error('[codepair] PTY spawn failed:', error);
@@ -178,7 +179,7 @@ export class TerminalService {
     });
 
     socket.on('message', (data, isBinary) => {
-      if (isBinary) return;
+      if (session.closed || isBinary) return;
       let message: unknown;
       try {
         message = JSON.parse(data.toString());
@@ -201,6 +202,7 @@ export class TerminalService {
     });
 
     socket.on('close', () => {
+      if (session.closed) return;
       session.closed = true;
       this.sessions.delete(session);
       try {

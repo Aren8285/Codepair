@@ -1,3 +1,4 @@
+import { ThemeToggle } from '../ThemeToggle';
 import { Icon, PairMark } from './Icon';
 import type { OidcProvider } from '../lib/oidc';
 
@@ -55,6 +56,7 @@ export function OidcGate({
       </section>
 
       <section className="gate__panel" aria-labelledby="oidc-gate-title">
+        <ThemeToggle />
         <p className="gate__panel-eyebrow">Domain verification</p>
         <h2 id="oidc-gate-title">Sign in to continue</h2>
         <p className="gate__panel-lede">

@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import os from 'node:os';
+import { parseGithubOAuthConfig, type GithubOAuthConfig } from './accounts/githubOAuth.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -32,6 +34,8 @@ export interface OidcSettings {
 }
 
 export interface ServerConfig extends OidcSettings {
+  dataDir: string;
+  githubOAuth?: GithubOAuthConfig;
   /** Absolute path of the shared directory. */
   root: string;
   host: string;
@@ -175,6 +179,12 @@ export function parseConfig(
   cwd: string = process.cwd(),
 ): ServerConfig {
   const flags = parseFlags(argv);
+  const dataDirInput = flagValue(flags, 'data-dir') ?? env.CODE_PAIR_DATA_DIR ?? path.join(os.homedir(), '.codepair-final');
+  if (!dataDirInput.trim()) throw new ConfigError('--data-dir must not be empty.');
+  const dataDir = path.resolve(cwd, dataDirInput);
+  let githubOAuth: GithubOAuthConfig | undefined;
+  try { githubOAuth = parseGithubOAuthConfig(env); }
+  catch (error) { throw new ConfigError(error instanceof Error ? error.message : 'Invalid GitHub OAuth configuration.'); }
   const rootInput = flagValue(flags, 'root') ?? cwd;
   const root = path.resolve(cwd, rootInput);
 
@@ -313,6 +323,8 @@ export function parseConfig(
 
   return {
     root,
+    dataDir,
+    githubOAuth,
     host,
     port,
     adminPort,

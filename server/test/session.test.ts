@@ -19,7 +19,7 @@ afterEach(async () => {
   for (const socket of sockets.splice(0)) socket.terminate();
   await current?.cleanup();
   current = undefined;
-  for (const dir of fixtures.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of fixtures.splice(0)) await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 });
 
 function fixture(prefix = 'codepair-switch-'): string {
@@ -212,7 +212,7 @@ describe('session switching', () => {
     const systemDir = path.join(base, 'system');
     fs.mkdirSync(path.join(systemDir, 'child'), { recursive: true });
     const alias = path.join(base, 'etc-alias');
-    fs.symlinkSync(systemDir, alias, 'dir');
+    fs.symlinkSync(systemDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
     const home = path.join(base, 'home');
     fs.mkdirSync(home);
 
@@ -240,7 +240,7 @@ describe('session switching', () => {
     fs.mkdirSync(home);
     const realConfig = path.join(base, 'dotconfig-real');
     fs.mkdirSync(path.join(realConfig, 'sub'), { recursive: true });
-    fs.symlinkSync(realConfig, path.join(home, '.config'), 'dir');
+    fs.symlinkSync(realConfig, path.join(home, '.config'), process.platform === 'win32' ? 'junction' : 'dir');
 
     const options = { home, systemDirs: [], credentialDirs: [path.join(home, '.config')] };
 
@@ -262,9 +262,9 @@ describe('session switching', () => {
     }
   });
 
-  it('still refuses the real /etc with the default system list (macOS /private/etc)', async () => {
+  it('requires confirmation for the native system directory', async () => {
     const { assertSwitchable } = await import('../src/session/hostPaths.js');
-    await expect(assertSwitchable('/etc', { home: os.homedir(), credentialDirs: [] })).rejects.toMatchObject({
+    await expect(assertSwitchable(process.platform === 'win32' ? process.env.SystemRoot! : '/etc', { home: os.homedir(), credentialDirs: [] })).rejects.toMatchObject({
       code: 'BROAD_ROOT',
     });
   });
@@ -638,14 +638,21 @@ describe('session switching', () => {
       // otherwise there is nothing for disposal to fail to write.
       await waitFor(() => witness.text.toString().startsWith('dirty '), 5000, 'edit applied in memory');
 
-      fs.chmodSync(oldRoot, 0o500);
+      // On Windows directory mode bits do not deny writes. Force the same
+      // atomic rename failure while preserving the complete switch path.
+      const rename = fs.promises.rename;
+      const failure = process.platform === 'win32' ? vi.spyOn(fs.promises, 'rename').mockImplementation(async (from,to) => {
+        if (String(to) === path.join(oldRoot,'note.md')) throw Object.assign(new Error('Access denied'),{code:'EACCES'});
+        return rename(from,to);
+      }) : undefined;
+      if (!failure) fs.chmodSync(oldRoot, 0o500);
       try {
         const result = await switchRoot(other);
         expect(result.status).toBe(200);
         expect(result.body.changed).toBe(true);
         expect(result.body.flushErrors).toContain('note.md');
       } finally {
-        fs.chmodSync(oldRoot, 0o700);
+        if (failure) failure.mockRestore(); else fs.chmodSync(oldRoot, 0o700);
         client.destroy();
         witness.destroy();
       }

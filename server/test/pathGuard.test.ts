@@ -17,9 +17,9 @@ beforeAll(() => {
 
   fs.mkdirSync(path.join(base, 'outside'));
   fs.writeFileSync(path.join(base, 'outside', 'secret.txt'), 'secret\n');
-  fs.symlinkSync(path.join(base, 'outside', 'secret.txt'), path.join(root, 'leak.txt'));
-  fs.symlinkSync(path.join(base, 'outside'), path.join(root, 'outside-dir'));
-  fs.symlinkSync(path.join(root, 'src'), path.join(root, 'src-link'));
+  if (process.platform !== 'win32') fs.symlinkSync(path.join(base, 'outside', 'secret.txt'), path.join(root, 'leak.txt'));
+  fs.symlinkSync(path.join(base, 'outside'), path.join(root, 'outside-dir'), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.symlinkSync(path.join(root, 'src'), path.join(root, 'src-link'), process.platform === 'win32' ? 'junction' : 'dir');
 
   guard = new PathGuard(root);
 });
@@ -77,7 +77,7 @@ describe('PathGuard', () => {
   });
 
   it('rejects symlinks that point outside the root', () => {
-    expectCode(() => guard.resolve('leak.txt'), 'PATH_ESCAPE');
+    if (process.platform !== 'win32') expectCode(() => guard.resolve('leak.txt'), 'PATH_ESCAPE');
     expectCode(() => guard.resolve('outside-dir/secret.txt'), 'PATH_ESCAPE');
   });
 

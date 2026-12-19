@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { createAccountRoutes } from './accounts/routes.js';
 import { createAdminApp } from './admin/adminApp.js';
 import { HostSeatStore } from './admin/hostSeat.js';
 import { createOidcMarkerCodec, createOidcVerifier, type OidcIdentity, type OidcMarkerCodec, type OidcVerifier } from './auth/oidc.js';
@@ -99,6 +100,8 @@ export interface CodepairServer {
 }
 
 export interface CreateServerOptions {
+  accountNow?: () => number;
+  githubFetch?: typeof fetch;
   /**
    * Test seam only: replaces the guest token→principal lookup so a gate can be
    * driven with a principal no role produces. Production always builds the
@@ -262,6 +265,7 @@ export async function createCodepairServer(
   const adminAuthenticator = createAuthenticator([{ token: adminToken, role: 'host' }]);
   let adminPort: number | undefined;
   const adminApp = createAdminApp({
+    projects: () => accountRoutes.projects(),
     sessions,
     authenticate: adminAuthenticator,
     port: () => adminPort ?? 0,
@@ -295,9 +299,27 @@ export async function createCodepairServer(
     return [`http://127.0.0.1:${adminPort}`, `http://localhost:${adminPort}`];
   };
   app.use(createSecurityHeaders({ frameAncestors: hostFrameOrigins }));
+  const accountRoutes = createAccountRoutes({ dataDir: config.dataDir, now: options.accountNow,
+    githubOAuth: config.githubOAuth, githubFetch: options.githubFetch,
+    // Only advertise the local listener address. Host authentication stays on that listener.
+    workspacePort: (request) => {
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '');
+      const direct = [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`].includes(request.headers.host ?? '');
+      const proxied = Object.keys(request.headers).some(name =>
+        name.startsWith('x-forwarded-') || ['forwarded', 'cf-connecting-ip', 'x-real-ip'].includes(name));
+      return local && direct && !proxied && adminPort ? adminPort : null;
+    },
+    devOrigin: config.devClientUrl, publicOrigin: () => {
+      const status = tunnelStatus();
+      return status.running ? status.publicUrl : null;
+    } });
+  app.use('/api/accounts', accountRoutes.router);
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_request, response) => {
+    // The account inbox can check the guest device's DNS before navigation.
+    if (config.githubOAuth?.comparisonOrigin && _request.headers.origin === config.githubOAuth.comparisonOrigin)
+      response.setHeader('Access-Control-Allow-Origin',config.githubOAuth.comparisonOrigin);
     response.json({ ok: true, version: SERVER_VERSION });
   });
 
@@ -568,6 +590,24 @@ export async function createCodepairServer(
     }
     request.principal = seatPrincipal(principal, seat.role);
     next();
+  });
+
+  // Display only. Keep seat identifiers, claims and moderation on the admin listener.
+  const activityBySeat = new WeakMap<object, number>();
+  app.get('/api/room/participants', requireCap('fs.read'), (request, response) => {
+    const lobby = roomOf(request).session.lobby;
+    const id = connectionIdOf(request);
+    const seat = id && lobby.seatFor(id);
+    const now = Date.now();
+    if (seat) activityBySeat.set(seat, now);
+    const participants = lobby.snapshot().admitted.filter(person => {
+      const current = lobby.seatFor(person.connectionId);
+      return current && now - (activityBySeat.get(current) ?? 0) < 15_000;
+    }).map((person, index) => ({
+      ...person, connectionId: person.connectionId === id ? 'self' : String(index),
+    }));
+    response.setHeader('Cache-Control', 'no-store');
+    response.json({ enabled: lobby.enabled, locked: lobby.locked, pending: [], participants, selfConnectionId: 'self' });
   });
 
   app.get('/api/tree', requireCap('fs.read'), asyncRoute(async (request, response) => {
@@ -981,12 +1021,17 @@ export async function createCodepairServer(
       }
 
       listening = true;
+      if (config.githubOAuth?.comparisonOrigin) {
+        void accountRoutes.openComparisons()?.then(origin => console.log('[codepair] Comparison page: ' + origin + '/compare'))
+          .catch(() => console.warn('[codepair] Comparison tunnel unavailable. Generate a link to retry.'));
+      }
       return { port: actualPort, host, adminPort: adminPort ?? 0 };
     },
     async close() {
       if (closed) return;
       closed = true;
       await sessions.disposeAll();
+      await accountRoutes.close();
       connections.clear();
       hostSeats.dispose();
       for (const client of docWss.clients) client.terminate();

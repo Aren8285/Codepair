@@ -85,13 +85,14 @@ describe('HTTP API', () => {
     const outsideDir = path.join(path.dirname(current.root), 'outside');
     fs.mkdirSync(outsideDir, { recursive: true });
     fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'top secret\n');
-    fs.symlinkSync(path.join(outsideDir, 'secret.txt'), path.join(current.root, 'leak.txt'));
+    if (process.platform === 'win32') fs.symlinkSync(outsideDir,path.join(current.root,'leak'),'junction');
+    else fs.symlinkSync(path.join(outsideDir, 'secret.txt'), path.join(current.root, 'leak.txt'));
 
     for (const route of [
       '/api/file?path=../outside/secret.txt',
       '/api/file?path=..%2Foutside%2Fsecret.txt',
       '/api/file?path=%2Fetc%2Fpasswd',
-      '/api/file?path=leak.txt',
+      process.platform === 'win32' ? '/api/file?path=leak/secret.txt' : '/api/file?path=leak.txt',
       '/api/tree?path=..',
       '/api/tree?path=../../',
     ]) {

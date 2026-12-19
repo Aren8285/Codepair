@@ -1,3 +1,4 @@
+import { useMode } from '../ThemeToggle';
 import { useEffect, useRef, useState } from 'react';
 import Editor, { type OnMount } from '@monaco-editor/react';
 import { MonacoBinding } from 'y-monaco';
@@ -39,6 +40,7 @@ export function EditorPane({
   onToast,
   registerContent,
 }: EditorPaneProps) {
+  const mode = useMode();
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const providerRef = useRef<DocProvider | null>(null);
   const bindingRef = useRef<MonacoBinding | null>(null);
@@ -47,6 +49,7 @@ export function EditorPane({
   const decorationsRef = useRef<string[]>([]);
   const decorationFrameRef = useRef<number | null>(null);
   const [connection, setConnection] = useState<ConnectionState>('connecting');
+  const statusRef = useRef<EditorStatus>({ connection: 'connecting', save: 'saved' });
 
   useEffect(() => {
     const style = document.createElement('style');
@@ -100,6 +103,14 @@ export function EditorPane({
     const model = editor.getModel();
     if (!model) return;
 
+    // Browser defaults differ (Windows CRLF, Android LF). Yjs positions and
+    // Monaco offsets must use exactly the same newline representation.
+    model.setEOL(monaco.editor.EndOfLineSequence.LF);
+    const reportStatus = (status: Partial<EditorStatus>) => {
+      statusRef.current = { ...statusRef.current, ...status };
+      onStatus(path, statusRef.current);
+    };
+
     const provider = new DocProvider({
       token,
       roomId,
@@ -107,16 +118,18 @@ export function EditorPane({
       user: currentPresence(),
       onStatus: (state) => {
         setConnection(state);
-        onStatus(path, { connection: state, save: 'saved' });
+        reportStatus({ connection: state });
       },
       onDirty: () => {
-        onStatus(path, { connection: 'synced', save: 'saving' });
+        reportStatus({ save: 'saving' });
       },
       onMeta: (meta: DocMeta) => {
         if (meta.type === 'ready') {
-          onStatus(path, { connection: 'synced', save: 'saved', savedAt: meta.savedAt });
+          // The ready frame precedes initial sync and may arrive while offline
+          // edits are still pending. It is not an acknowledgement of those edits.
+          reportStatus({ savedAt: meta.savedAt });
         } else if (meta.type === 'saved') {
-          onStatus(path, { connection: 'synced', save: 'saved', savedAt: meta.savedAt });
+          reportStatus({ save: 'saved', savedAt: meta.savedAt });
         } else if (meta.type === 'denied') {
           onToast('warning', 'Read-only session', meta.reason);
           setConnection('offline');
@@ -128,7 +141,7 @@ export function EditorPane({
           );
         } else if (meta.type === 'error') {
           onToast('error', 'Save failed', meta.message);
-          onStatus(path, { connection: 'synced', save: 'error' });
+          reportStatus({ save: 'error' });
         }
       },
       onFatal: (reason, code) => onFatal(path, reason, code),
@@ -256,7 +269,7 @@ export function EditorPane({
       <Editor
         path={path}
         language={languageForPath(path)}
-        theme={MONACO_THEME}
+        theme={mode === 'light' ? 'codepair-light' : MONACO_THEME}
         onMount={handleMount}
         loading={<div className="editorLoading"><span className="spinner" /> Opening {path}</div>}
         options={{

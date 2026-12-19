@@ -1,12 +1,21 @@
 const STORAGE_KEY = 'codepair.token';
 const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{16,512}$/;
 const INVITE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+let tabToken: string | null = null;
+
+function decodeFragment(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return '';
+  }
+}
 
 /** Read the token from `#token=` (stripping it from the address bar) or sessionStorage. */
 export function loadToken(): string | null {
   const hash = window.location.hash;
   if (hash.startsWith('#token=')) {
-    const token = decodeURIComponent(hash.slice('#token='.length));
+    const token = decodeFragment(hash.slice('#token='.length));
     if (TOKEN_PATTERN.test(token)) {
       storeToken(token);
       const clean = `${window.location.pathname}${window.location.search}`;
@@ -14,28 +23,34 @@ export function loadToken(): string | null {
       return token;
     }
   }
-  const stored = sessionStorage.getItem(STORAGE_KEY);
-  return stored && TOKEN_PATTERN.test(stored) ? stored : null;
+  try {
+    const stored = sessionStorage.getItem(STORAGE_KEY);
+    return stored && TOKEN_PATTERN.test(stored) ? stored : tabToken;
+  } catch {
+    return tabToken;
+  }
 }
 
 export function storeToken(token: string): void {
-  sessionStorage.setItem(STORAGE_KEY, token);
+  tabToken = token;
+  try { sessionStorage.setItem(STORAGE_KEY, token); } catch { /* Use the in-memory token. */ }
 }
 
 export function clearStoredToken(): void {
-  sessionStorage.removeItem(STORAGE_KEY);
+  tabToken = null;
+  try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* The in-memory token was cleared above. */ }
 }
 
-export function buildShareUrl(token: string, roomId?: string): string {
+export function buildShareUrl(token: string, roomId?: string, origin = window.location.origin): string {
   const path = roomId ? `/room/${encodeURIComponent(roomId)}` : '/';
-  return `${window.location.origin}${path}#token=${encodeURIComponent(token)}`;
+  return `${origin.replace(/\/+$/, '')}${path}#token=${encodeURIComponent(token)}`;
 }
 
 /** Read `#invite=` without stripping it: a failed redeem must keep the link. */
 export function inviteFromHash(): string | null {
   const hash = window.location.hash;
   if (!hash.startsWith('#invite=')) return null;
-  const id = decodeURIComponent(hash.slice('#invite='.length));
+  const id = decodeFragment(hash.slice('#invite='.length));
   return INVITE_PATTERN.test(id) ? id : null;
 }
 
@@ -59,20 +74,24 @@ export function buildInviteUrl(origin: string, roomId: string, inviteId: string)
   return `${origin.replace(/\/+$/, '')}/room/${encodeURIComponent(roomId)}#invite=${encodeURIComponent(inviteId)}`;
 }
 
-/** Accepts a raw token, a full access URL, or a room link with a token hash. */
+/** Accepts a raw token for the current host. Full links are handled separately. */
 export function parseAccessInput(input: string): string | null {
   const value = input.trim();
-  if (!value) return null;
-  try {
-    const url = new URL(value, window.location.origin);
-    if (url.hash.startsWith('#token=')) {
-      const token = decodeURIComponent(url.hash.slice('#token='.length));
-      return TOKEN_PATTERN.test(token) ? token : null;
-    }
-  } catch {
-    // Not a URL; fall through to the raw-token check.
-  }
   return TOKEN_PATTERN.test(value) ? value : null;
+}
+
+export function accessLinkFromInput(input: string): string | null {
+  try {
+    const url = new URL(input.trim());
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    if (url.pathname !== '/' && url.pathname !== '/join' && !roomFromPath(url.pathname)) return null;
+    const hash = url.hash;
+    if (hash.startsWith('#token=') && TOKEN_PATTERN.test(decodeFragment(hash.slice('#token='.length)))) return url.href;
+    if (hash.startsWith('#invite=') && INVITE_PATTERN.test(decodeFragment(hash.slice('#invite='.length)))) return url.href;
+  } catch {
+    // Raw tokens and invalid URLs are handled by the form.
+  }
+  return null;
 }
 
 /** `/room/ab12-cd34` → `ab12-cd34`; anything else → null. */

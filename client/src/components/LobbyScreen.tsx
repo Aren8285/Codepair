@@ -1,3 +1,4 @@
+import { ThemeToggle } from '../ThemeToggle';
 import type { ReactNode } from 'react';
 import { Icon, PairMark } from './Icon';
 
@@ -23,7 +24,7 @@ const COPY: Record<Exclude<LobbyGateView, 'checking'>, Copy> = {
   waiting: {
     eyebrow: 'Waiting room',
     title: 'The host will let you in.',
-    body: 'Your request is in the Host console. Keep this tab open; the session opens here the moment it is admitted.',
+    body: 'Your host has been notified. Keep this tab open. You’ll enter the room only after the host admits you.',
     tone: 'pending',
   },
   denied: {
@@ -86,7 +87,7 @@ export function LobbyScreen({ view, rootName, displayName, message, onRetry, onL
           <span className="lobby__mark">
             <PairMark size={26} />
           </span>
-          <span className="lobby__wordmark">CodePair</span>
+          <span className="lobby__wordmark">CodePair</span><ThemeToggle />
         </div>
 
         {copy ? (
@@ -147,7 +148,7 @@ export function LobbyScreen({ view, rootName, displayName, message, onRetry, onL
         </div>
 
         <p className="lobby__note">
-          Requests are visible only in the Host console on the host machine. Nothing is shared until the host admits this tab.
+          The host reviews requests in Participants → Waiting room. Nothing is shared until the host admits you.
         </p>
       </section>
     </div>

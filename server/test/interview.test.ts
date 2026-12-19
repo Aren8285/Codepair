@@ -217,7 +217,7 @@ describe('candidate seat and interview policy', () => {
     const escapeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codepair-interview-escape-'));
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codepair-interview-outside-'));
     fixtures.push(escapeRoot, outside);
-    fs.symlinkSync(outside, path.join(escapeRoot, 'solution'), 'dir');
+    fs.symlinkSync(outside, path.join(escapeRoot, 'solution'), process.platform === 'win32' ? 'junction' : 'dir');
     const escaped = await createInterviewRoom(escapeRoot);
     expect(escaped.status).toBe(400);
     expect(escaped.body.error?.code).toBe('INVALID_CANDIDATE_DIR');

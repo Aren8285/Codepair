@@ -303,6 +303,12 @@ export class ApiClient {
     return this.request<InterviewEvidence>(`/api/interview/evidence${query}`);
   }
 
+  roomParticipants(signal: AbortSignal) {
+    return this.request<Omit<LobbySnapshot, 'admitted'> & {
+      participants: LobbySnapshot['admitted']; selfConnectionId: string;
+    }>('/api/room/participants', { signal });
+  }
+
   tree(path = '', signal?: AbortSignal): Promise<TreeResponse> {
     return this.request<TreeResponse>(`/api/tree?path=${encodeURIComponent(path)}`, { signal });
   }

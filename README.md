@@ -1,6 +1,5 @@
 # CodePair
-
-A hybrid **local-host collaborative IDE**. One machine (the **Host**) runs a small daemon
+hybrid **local-host collaborative IDE**. One machine (the **Host**) runs a small daemon
 that exposes one or more real project directories and a real terminal to a browser UI.
 Other people (**Remote Clients**) open a link, authenticate with a session token, and edit
 the Host's actual files, watch terminals run on the Host machine, and talk over WebRTC.

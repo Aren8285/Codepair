@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { IPty } from 'node-pty';
 import WebSocket from 'ws';
@@ -162,7 +163,7 @@ describe('candidate interview terminal sandbox', () => {
         '--volume',
         `${current.root}:/workspace:ro`,
         '--volume',
-        `${current.root}/solution:/workspace/solution:rw`,
+        `${path.join(current.root, 'solution')}:/workspace/solution:rw`,
       ]),
     );
     expect(args.join(' ')).toMatch(/--user\s+(?!0(?::|\s|$))/);

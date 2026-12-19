@@ -1,3 +1,4 @@
+import { ThemeToggle } from '../ThemeToggle';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Icon, PairMark } from '../components/Icon';
 import { buildInviteUrl } from '../lib/token';
@@ -102,12 +103,19 @@ export function HostSetup({
   info: HostSessionState;
   onEnter: () => void;
 }) {
+  const [recipient] = useState(() => {
+    const params=new URLSearchParams(window.location.hash.slice(1));
+    const ticket=params.get('ticket'),login=params.get('login');
+    return ticket && login ? {ticket,login} : null;
+  });
+  const [publishing,setPublishing]=useState(false);
+  const [delivered,setDelivered]=useState('');
   const [kind, setKind] = useState<SessionKind>('codeshare');
   const [folder, setFolder] = useState(info.session.rootPath);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [candidateDir, setCandidateDir] = useState('solution');
-  const [ttl, setTtl] = useState('');
-  const [uses, setUses] = useState('');
+  const [ttl, setTtl] = useState(recipient ? '60' : '');
+  const [uses, setUses] = useState(recipient ? '1' : '');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [links, setLinks] = useState<CraftedLink[]>([]);
@@ -191,6 +199,16 @@ export function HostSetup({
     }
   };
 
+  // Keep existing invite fragments while switching the guest address.
+  const updateOrigin = (next: string) => {
+    setOrigin(next);
+    setCopied(null);
+    setLinks(previous => previous.map(link => {
+      const url = new URL(link.url);
+      return { ...link, url: new URL(url.pathname + url.search + url.hash, next).href };
+    }));
+  };
+
   const chooseReach = async (reach: HostReach) => {
     if (reachBusy !== null) return;
     setError('');
@@ -204,7 +222,8 @@ export function HostSetup({
             ? { ...previous, effective: { ...previous.effective, reach: 'cloudflare', tunnel: status } }
             : previous,
         );
-        setReachNote('Published. New links use the public URL.');
+        if (status.publicUrl) updateOrigin(status.publicUrl);
+        setReachNote('Cloudflare is connected. The public address passed its connection check.');
         return;
       }
       const next = await api.saveSetup({ reach });
@@ -230,7 +249,8 @@ export function HostSetup({
     try {
       await api.setTunnel(null);
       setSetup(await api.setup());
-      setReachNote('Stopped. Nothing is published now.');
+      updateOrigin((await api.sessionState()).guestOrigin);
+      setReachNote('Stopped the public project tunnel. Room links now use the local address.');
     } catch (caught) {
       setError(describeSetupError(caught));
     } finally {
@@ -238,9 +258,9 @@ export function HostSetup({
     }
   };
 
-  const create = async (event: FormEvent) => {
+  const create = async (event: FormEvent | React.MouseEvent, online = false) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || reachBusy) return;
     setError('');
     const ttlMinutes = ttl.trim() === '' ? null : Number(ttl);
     const maxUses = uses.trim() === '' ? null : Number(uses);
@@ -252,6 +272,9 @@ export function HostSetup({
       return;
     }
 
+    if (recipient && (!ttlMinutes || ttlMinutes>10080 || delivered)) {
+      setError('Choose an expiry between 1 minute and 7 days.'); return;
+    }
     const target = folder.trim() || info.session.rootPath;
     setBusy('create');
     setLinks([]);
@@ -299,6 +322,25 @@ export function HostSetup({
       // A plain start only has the owner token. Give this role its first token
       // so the invite has something to redeem into.
       await api.ensureRole(role);
+      if (recipient) {
+        if (online) {
+          setPublishing(true);
+          const {status}=await api.setTunnel('cloudflare');
+          if (!status.running || !status.publicUrl || status.provider!=='cloudflare') throw new Error('Cloudflare did not start. No invitation sent.');
+          updateOrigin(status.publicUrl);
+          setSetup(await api.setup());
+        }
+        const latest=await api.sessionState();
+        if (online && !latest.guestOrigin.startsWith('https://')) throw new Error('The public connection stopped. Try sending again.');
+        if (latest.session.roomId!==state.session.roomId ||
+            (target===state.session.rootPath && latest.session.id!==state.session.id) ||
+            (target!==state.session.rootPath && latest.session.rootPath!==target)) {
+          throw new Error('Project changed. Check the selected folder and try again.');
+        }
+        await api.createInvite({role,ttlMinutes,maxUses:1,project:{...recipient,sessionId:latest.session.id,online}});
+        setDelivered(latest.session.rootName);
+        return;
+      }
       const invite = await api.createInvite({
         role,
         ttlMinutes: ttlMinutes,
@@ -315,6 +357,7 @@ export function HostSetup({
     } catch (caught) {
       setError(describeSetupError(caught));
     } finally {
+      setPublishing(false);
       setBusy(null);
     }
   };
@@ -348,6 +391,8 @@ export function HostSetup({
           </code>
         </div>
         <div className="host__bar-right">
+          <ThemeToggle />
+            <a className="button button--ghost button--small" href={new URL('/account', info.localGuestOrigin ?? info.guestOrigin).href}>Dashboard</a>
           <span className="host__stream host__stream--live" title="Host console on loopback">
             <span className="host__stream-dot" aria-hidden="true" />
             Host only
@@ -357,13 +402,13 @@ export function HostSetup({
 
       <main className="setup" id="host-setup">
         <section className="setup__intro">
-          <p className="host__eyebrow">Start here</p>
-          <h1 className="setup__title">Set the session up before you share it.</h1>
-          <p className="setup__lede">
-            Pick what this session is for, choose the project folder, decide how it is reached and who may get
-            in, then create the link. Nothing is shared until you hand a link out, and the link opens the
-            editor here, with the room controls one click away in its navbar.
-          </p>
+          <p className="host__eyebrow">Host workspace</p>
+          <h1 className="setup__title">{recipient ? 'Invite @'+recipient.login : 'Set up a session'}</h1>
+          <p className="setup__lede">{recipient ? 'Choose the project and permissions for @'+recipient.login+'. A single-use invitation will appear in their CodePair inbox.' : 'Choose your project and who can join. Share the link when you’re ready.'}</p>
+          <nav className="setup-jumps" aria-label="Session settings">
+            {['Session', 'Project', 'Network', 'Access', recipient ? 'Invite' : 'Create link'].map((name, i) =>
+              <a key={name} href={'#setup-step-' + (i + 1)}><span>{i + 1}</span>{name}</a>)}
+          </nav>
         </section>
 
         {error ? (
@@ -374,10 +419,10 @@ export function HostSetup({
         ) : null}
 
         <form className="setup__form" onSubmit={create}>
-          <fieldset className="setup__fieldset">
-            <legend className="setup__legend">1 · What kind of session?</legend>
+          <fieldset className="setup__fieldset" id="setup-step-1" tabIndex={-1}>
+            <legend className="setup__legend">Session type</legend>
             <div className="setup__kinds" role="radiogroup" aria-label="Session type">
-              {KINDS.map((option) => (
+              {KINDS.filter(option=>!recipient || option.id!=='interview').map((option) => (
                 <label key={option.id} className={`setup__kind${kind === option.id ? ' is-selected' : ''}`}>
                   <input
                     type="radio"
@@ -414,8 +459,8 @@ export function HostSetup({
             ) : null}
           </fieldset>
 
-          <fieldset className="setup__fieldset">
-            <legend className="setup__legend">2 · Which project folder?</legend>
+          <fieldset className="setup__fieldset" id="setup-step-2" tabIndex={-1}>
+            <legend className="setup__legend">Project folder</legend>
             <div className="setup__chosen setup__chosen--card">
               <div className="setup__chosen-line">
                 <span className="setup__chosen-label">Folder</span>
@@ -441,8 +486,8 @@ export function HostSetup({
             </div>
           </fieldset>
 
-          <fieldset className="setup__fieldset">
-            <legend className="setup__legend">3 · Where does it run?</legend>
+          <fieldset className="setup__fieldset" id="setup-step-3" tabIndex={-1}>
+            <legend className="setup__legend">Network access</legend>
             <div className="setup__kinds" role="radiogroup" aria-label="Reach">
               {REACHES.map((option) => {
                 const isCurrent = reach === option.id;
@@ -460,7 +505,7 @@ export function HostSetup({
                       name="reach"
                       value={option.id}
                       checked={active}
-                      disabled={reachBusy !== null}
+                      disabled={reachBusy !== null || busy === 'create'}
                       onChange={() => void chooseReach(option.id)}
                     />
                     <span className="setup__kind-title">
@@ -473,6 +518,7 @@ export function HostSetup({
               })}
             </div>
 
+            {reachBusy==='cloudflare' && <p className="setup__note" role="status">Checking the Cloudflare address before sharing…</p>}
             {reachNote ? <p className="setup__note">{reachNote}</p> : null}
             {setupError ? <p className="setup__note">{setupError}</p> : null}
 
@@ -497,7 +543,7 @@ export function HostSetup({
                         type="button"
                         className="button button--ghost button--small"
                         onClick={() => void stopTunnel()}
-                        disabled={reachBusy !== null}
+                        disabled={reachBusy !== null || busy === 'create'}
                       >
                         {reachBusy === 'stop' ? 'Stopping…' : 'Stop tunnel'}
                       </button>
@@ -506,20 +552,19 @@ export function HostSetup({
                 ) : (
                   <p className="host__instructions">
                     {tunnel?.installInstructions ??
-                      'cloudflared is not installed. Install it (brew install cloudflared), then pick Cloudflare again.'}
+                      'cloudflared is not installed. Install it and add it to PATH, then pick Cloudflare again.'}
                   </p>
                 )}
               </div>
             ) : null}
 
             <p className="setup__note">
-              Choosing Local network or This computer only saves the bind address for the next start — copy the
-              command below into a terminal when CodePair stops.
+              Local network and This computer only take effect after restarting CodePair. Stop a running public tunnel separately.
             </p>
           </fieldset>
 
-          <fieldset className="setup__fieldset">
-            <legend className="setup__legend">4 · Who can get in?</legend>
+          <fieldset className="setup__fieldset" id="setup-step-4" tabIndex={-1}>
+            <legend className="setup__legend">Who can join?</legend>
             <div className="setup__kinds" role="radiogroup" aria-label="Entry mode">
               {ENTRY.map((option) => {
                 const isCurrent = effectiveEntry === option.id;
@@ -583,8 +628,10 @@ export function HostSetup({
             </p>
           </fieldset>
 
-          <fieldset className="setup__fieldset">
-            <legend className="setup__legend">5 · Create the link</legend>
+          <fieldset className="setup__fieldset" id="setup-step-5" tabIndex={-1}>
+            <legend className="setup__legend">{recipient ? 'Invite @'+recipient.login : 'Create your link'}</legend>
+            {recipient && <p className="setup__lede">Project: <strong>{folder || info.session.rootPath}</strong> · {kind==='review'?'Read only':'Editor'}
+              <br/>{tunnel?.running && !!tunnel.publicUrl ? 'Remote guests can join from the inbox while the project is published.' : loopbackOrigin ? 'Send online to start Cloudflare automatically. This publishes the guest service until you stop the tunnel. Room permissions still apply.' : 'Send online to start Cloudflare for guests outside your network.'}</p>}
             <div className="setup__limits">
               <label className="host__field">
                 <span>Link expires in (min)</span>
@@ -603,7 +650,7 @@ export function HostSetup({
               <label className="host__field">
                 <span>Use limit</span>
                 <input
-                  name="link-uses"
+                  name="link-uses" readOnly={!!recipient}
                   type="number"
                   min={1}
                   max={1000}
@@ -616,13 +663,19 @@ export function HostSetup({
               </label>
             </div>
             <div className="setup__actions">
-              <button className="button button--primary" type="submit" disabled={busy !== null}>
-                {busy === 'create'
+              {recipient && !delivered && <button className="button button--primary" type="button" disabled={!!busy || !!reachBusy}
+                onClick={event=>void create(event,true)}>
+                {publishing ? 'Checking Cloudflare…' : 'Send online invitation to @'+recipient.login}
+              </button>}
+              <button className={recipient ? 'button button--ghost' : 'button button--primary'} type="submit" disabled={busy !== null || reachBusy !== null || !!delivered}>
+                {recipient ? (delivered ? 'Invitation sent' : busy==='create' ? 'Sending…' : tunnel?.running ? 'Use current link' : 'Send locally') : busy === 'create'
                   ? 'Creating the link…'
                   : `Create ${kind === 'interview' ? 'interview' : 'guest'} link`}
               </button>
-              <span className="setup__actions-note">{selected.blurb}</span>
-              {links.length > 0 ? (
+              <span className="setup__actions-note" role="status">{publishing ? 'Waiting for DNS and the public project address. This may take up to three minutes.' : selected.blurb}</span>
+              {error && <span className="host__error">{error}</span>}
+              {delivered && <strong role="status">Invited @{recipient?.login} to {delivered}.</strong>}
+              {links.length > 0 || delivered ? (
                 <button type="button" className="button button--ghost" onClick={onEnter}>
                   Open the host IDE
                 </button>

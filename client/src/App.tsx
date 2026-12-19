@@ -30,7 +30,9 @@ import {
   loadOidcMarker,
   type OidcStatus,
 } from './lib/oidc';
-import { currentPresence } from './lib/presence';
+import { JoinRoomScreen } from './components/JoinRoomScreen';
+import { RoomParticipantsPanel, useRoomParticipants } from './components/RoomParticipants';
+import { currentPresence, setPresenceName } from './lib/presence';
 import { exportEditorFile } from './lib/download';
 import { CallManager } from './lib/calls';
 import type { CursorState, EditorStatus, Participant } from './lib/status';
@@ -227,6 +229,8 @@ export function App() {
   const [joinAttempt, setJoinAttempt] = useState(0);
   const [consentState, setConsentState] = useState<ConsentState>('accepted');
   /** Guests confirm their display name on a short card before the workspace. */
+  const [asked, setAsked] = useState(false);
+  const needsRequest = session?.role !== 'owner' && session?.entry?.lobbyEnabled && !session.entry.open && !asked;
   const [introDone, setIntroDone] = useState(false);
 
   const applyLobbyStatus = useCallback((status: LobbyStatus) => {
@@ -290,6 +294,7 @@ export function App() {
 
   useEffect(() => {
     if (!api || !session || sessionState !== 'ready') return;
+    if (needsRequest || (session.role !== 'owner' && session.entry?.claimDomain && !claimEmail)) return;
     if (session.role === 'candidate' && consentState !== 'accepted') return;
     let cancelled = false;
     setLobbyView('checking');
@@ -305,7 +310,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [api, session, sessionState, joinAttempt, consentState, claimEmail, applyLobbyStatus, applyLobbyError]);
+  }, [api, session, sessionState, joinAttempt, consentState, claimEmail, needsRequest, applyLobbyStatus, applyLobbyError]);
 
   // While waiting, poll the cheap status route; it is reachable before admission.
   useEffect(() => {
@@ -394,6 +399,7 @@ export function App() {
   };
 
   const lock = useCallback(() => {
+    setAsked(false);
     clearStoredToken();
     setToken(null);
     setSession(null);
@@ -513,6 +519,11 @@ export function App() {
     );
   }
 
+  if (needsRequest) {
+    return <JoinRoomScreen rootName={session.rootName} name={currentPresence().name}
+      onAsk={(name) => { setPresenceName(name); setAsked(true); }} onLeave={lock} />;
+  }
+
   // One short card for every admitted guest — a direct open and a manual admit
   // both pass through it — so the display name they picked is confirmed before
   // the editor appears. The Host's own tab skips it, and the waiting screen
@@ -589,6 +600,7 @@ function Workspace({
   const [cursors, setCursors] = useState<Record<string, CursorState>>({});
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [peopleOpen, setPeopleOpen] = useState(false);
   const [callOpen, setCallOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
   const tabsRef = useRef(tabs);
@@ -963,6 +975,8 @@ function Workspace({
   }, [notify]);
 
   const rootFiles = (childrenByDir[''] ?? []).filter((entry) => entry.type === 'file');
+  const roomPeople = useRoomParticipants(api);
+  const visiblePeople = participants.length ? participants : [{ ...self, id: -1, self: true }];
   const terminalEnabled = terminalAvailable && !readOnly;
 
   return (
@@ -972,7 +986,11 @@ function Workspace({
         roomId={roomId}
         mode={session.mode}
         connection={connection}
-        participants={participants.length > 0 ? participants : [{ ...self, id: -1, self: true }]}
+        participants={visiblePeople}
+        roomParticipantCount={roomPeople.state?.participants.length ?? 1}
+        peopleOpen={peopleOpen}
+        waitingCount={0}
+        onTogglePeople={() => setPeopleOpen(open => !open)}
         terminalOpen={terminalOpen}
         terminalEnabled={terminalEnabled}
         sidebarOpen={sidebarOpen}
@@ -985,7 +1003,7 @@ function Workspace({
         onOpenShare={() => setModal({ kind: 'share' })}
         onToggleTerminal={toggleTerminal}
         onOpenHelp={() => setModal({ kind: 'help' })}
-        onLock={onLock}
+        onExit={onLock}
       />
 
       <a className="skip-link" href="#editor-stack">Skip to editor</a>
@@ -1070,11 +1088,15 @@ function Workspace({
         {interviewer ? <CandidatePanel api={api} /> : null}
       </div>
 
+      {peopleOpen && <RoomParticipantsPanel error={roomPeople.error} onClose={() => setPeopleOpen(false)}
+        state={roomPeople.state} />}
       <CallDock manager={callManager} open={callOpen} onOpenChange={setCallOpen} />
       <ToastStack toasts={toasts} onDismiss={dismiss} />
 
       {modal?.kind === 'share' ? (
         <ShareDialog
+          isOwner={session.role === 'owner'}
+          terminalEnabled={terminalEnabled}
           token={token}
           roomId={roomId}
           rootName={session.rootName}

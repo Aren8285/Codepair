@@ -814,6 +814,7 @@ describe('route audit', () => {
       'GET /api/health',
       'GET /api/interview/evidence',
       'GET /api/lobby/status',
+      'GET /api/room/participants',
       'GET /api/search',
       'GET /api/session',
       'GET /api/tree',

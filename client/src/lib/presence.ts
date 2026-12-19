@@ -6,6 +6,11 @@ export interface LocalIdentity {
 const COLORS = ['#7c8cf8', '#f2b880', '#6fd08c', '#e59ad8', '#76c7e8', '#f28f8f', '#c8a2ff', '#ffd166'];
 const STORAGE_KEY = 'codepair.identity';
 
+export function setPresenceName(name: string): void {
+  const identity = { ...currentPresence(), name: name.trim().slice(0, 40) || 'Guest' };
+  try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(identity)); } catch { /* Storage may be unavailable. */ }
+}
+
 function randomName(): string {
   const adjectives = ['Swift', 'Quiet', 'Bright', 'Clever', 'Calm', 'Bold', 'Kind', 'Sharp'];
   const nouns = ['Otter', 'Falcon', 'Cedar', 'Harbor', 'Comet', 'Willow', 'Pine', 'Ember'];

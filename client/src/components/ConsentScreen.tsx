@@ -1,3 +1,4 @@
+import { ThemeToggle } from '../ThemeToggle';
 import type { ConsentItem } from '../lib/api';
 import { Icon, PairMark } from './Icon';
 
@@ -31,7 +32,7 @@ export function ConsentScreen({
             <span className="consent__mark">
               <PairMark size={26} />
             </span>
-            <span className="consent__wordmark">CodePair</span>
+            <span className="consent__wordmark">CodePair</span><ThemeToggle />
           </div>
           <p className="consent__eyebrow">
             <span className="lobby__dot" aria-hidden="true" />
@@ -58,7 +59,7 @@ export function ConsentScreen({
           <span className="consent__mark">
             <PairMark size={26} />
           </span>
-          <span className="consent__wordmark">CodePair</span>
+          <span className="consent__wordmark">CodePair</span><ThemeToggle />
         </div>
 
         <p className="consent__eyebrow">

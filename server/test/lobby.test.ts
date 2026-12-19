@@ -587,3 +587,21 @@ describe('join lobby', () => {
     expect(kickAsGuest.status).toBe(401);
   });
 });
+
+it('lists active room participants without leaking admission identifiers or pending guests', async () => {
+  current = await startTestServer({ tokens: TOKENS, lobby: true });
+  const owner = cid('owner');
+  const guest = cid('viewer');
+  const route = '/api/room/participants';
+  await join('owner', owner, 'Host');
+  await join('viewer', guest, 'Waiting');
+  const blocked = await current.requestAs('viewer', route, { headers: headers(guest) });
+  expect(blocked.status).toBe(403);
+  const list = await current.requestAs('owner', route, { headers: headers(owner) });
+  expect(list.status).toBe(200);
+  const text = await list.text();
+  expect(text).not.toContain(owner);
+  expect(text).not.toContain(guest);
+  expect(text).not.toContain('Waiting');
+  expect(JSON.parse(text).participants).toMatchObject([{ displayName: 'Host', connectionId: 'self' }]);
+});

@@ -20,7 +20,7 @@ export function detectCloudflaredInstalled(_env: NodeJS.ProcessEnv = process.env
     ...(_env.PATH ?? '')
       .split(path.delimiter)
       .filter(Boolean)
-      .map((dir) => path.join(dir, 'cloudflared')),
+      .map((dir) => path.join(dir.replace(/^"|"$/g, ''), process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared')),
     '/opt/homebrew/bin/cloudflared',
     '/usr/local/bin/cloudflared',
     '/usr/bin/cloudflared',
@@ -80,7 +80,7 @@ export function tunnelInstructions(
     return [
       installed
         ? 'cloudflared is installed, but this daemon was started without a tunnel.'
-        : 'cloudflared is not installed. Install it first (for example: brew install cloudflared).',
+        : 'cloudflared is not installed. Install the Cloudflare connector and add it to PATH.',
       'Restart CodePair with --tunnel cloudflare (or CODE_PAIR_TUNNEL=cloudflare) to publish a public URL.',
       'Docs: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/',
     ].join(' ');
@@ -90,7 +90,7 @@ export function tunnelInstructions(
   if (!installed) {
     return [
       `cloudflared is not installed, so the ${provider} tunnel could not start.`,
-      'Install it (for example: brew install cloudflared), then restart CodePair with --tunnel cloudflare.',
+      'Install the Cloudflare connector and add it to PATH, then restart CodePair with --tunnel cloudflare.',
       'Docs: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/',
     ].join(' ');
   }

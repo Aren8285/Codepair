@@ -35,6 +35,7 @@ export const DEFAULT_SECRET_RULES: readonly Rule[] = [
   { pattern: '.git/config', access: 'hidden' },
   { pattern: '*.kdbx', access: 'hidden' },
   { pattern: 'credentials.json', access: 'hidden' },
+  { pattern: 'accounts.sqlite3*', access: 'hidden' },
   { pattern: '.docker/config.json', access: 'hidden' },
 ];
 
@@ -64,6 +65,8 @@ export const DEFAULT_SECRET_SAMPLES: readonly string[] = [
   '.git/config',
   'db.kdbx',
   'credentials.json',
+  'accounts.sqlite3',
+  'data/accounts.sqlite3-wal',
   '.docker/config.json',
 ];
 

@@ -1,3 +1,4 @@
+import { ThemeToggle } from '../ThemeToggle';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { LobbyEntry, LobbySnapshot } from '../lib/api';
 import { Icon, PairMark } from '../components/Icon';
@@ -11,6 +12,7 @@ import {
   type HostTokenRole,
   type HostTunnelStatus,
 } from './hostApi';
+import { RoomParticipantsPanel } from '../components/RoomParticipants';
 import { HostSetup } from './HostSetup';
 import { clearHostToken, loadHostToken, parseHostToken, storeHostToken } from './token';
 
@@ -36,6 +38,7 @@ export function HostApp() {
   const [inviteLink, setInviteLink] = useState('');
   const [rotated, setRotated] = useState<Partial<Record<(typeof ROLES)[number], string>>>({});
   /** The Host window comes first, then the Host's own IDE, then the controls. */
+  const [peopleOpen, setPeopleOpen] = useState(false);
   const [view, setView] = useState<'setup' | 'console' | 'ide'>('setup');
   /** One-use seat URL for the Host's own IDE tab. */
   const [seatUrl, setSeatUrl] = useState('');
@@ -90,7 +93,13 @@ export function HostApp() {
     // fresh session opens the setup window instead, and creates the first link.
     if (!viewDecided.current) {
       viewDecided.current = true;
-      setView(nextInvites.invites.length > 0 ? 'ide' : 'setup');
+      const requested = new URLSearchParams(window.location.search).get('view');
+      if (requested === 'dashboard' && nextInfo.localGuestOrigin) {
+        window.location.replace(new URL('/account', nextInfo.localGuestOrigin).href);
+        return;
+      }
+      setView(requested === 'setup' || requested === 'console' || requested === 'ide'
+        ? requested : nextInvites.invites.length > 0 ? 'ide' : 'setup');
     }
   }, [api]);
 
@@ -309,6 +318,9 @@ export function HostApp() {
     );
   }
 
+  const dashboard = info?.localGuestOrigin && (
+    <a className="button button--ghost button--small" href={new URL('/account', info.localGuestOrigin).href}>Dashboard</a>
+  );
   const waiting = snapshot.pending;
   const inside = snapshot.admitted;
   const ownerOnline = inside.filter((entry) => entry.role === 'owner').length;
@@ -335,6 +347,11 @@ export function HostApp() {
           </div>
 
           <div className="host__bar-right">
+          <ThemeToggle />
+            {dashboard}
+            <button className="button button--ghost button--small" aria-expanded={peopleOpen} onClick={() => setPeopleOpen(open => !open)}>
+              <Icon name="users" size={14} /> Participants ({inside.length})
+            </button>
             <button className="button button--ghost button--small" onClick={() => setView('setup')}>
               New link
             </button>
@@ -359,28 +376,33 @@ export function HostApp() {
           </p>
         ) : null}
 
-        {seatUrl ? (
-          <iframe className="host__ide" id="host-ide" title="Host IDE — this project" src={seatUrl} />
-        ) : (
-          <div className="host__ideBoot">
-            <span className="hostBoot__mark">
-              <PairMark size={30} />
-            </span>
-            <p className="hostBoot__title">Opening the host IDE</p>
-            <p className="hostBoot__text">Minting a one-use seat for this tab.</p>
-            {seatError ? (
-              <button className="button button--primary" onClick={openIde}>
-                Try again
-              </button>
-            ) : null}
-          </div>
-        )}
+        <div className="host__workspace">
+          {peopleOpen && api && <RoomParticipantsPanel api={api} isHost error={error}
+            state={{ ...snapshot, participants: inside }} onClose={() => setPeopleOpen(false)}
+            onRefresh={() => void refresh().catch(fail)} />}
+          {seatUrl ? (
+            <iframe className="host__ide" id="host-ide" title="Host IDE — this project" src={seatUrl} />
+          ) : (
+            <div className="host__ideBoot">
+              <span className="hostBoot__mark">
+                <PairMark size={30} />
+              </span>
+              <p className="hostBoot__title">Opening the host IDE</p>
+              <p className="hostBoot__text">Minting a one-use seat for this tab.</p>
+              {seatError ? (
+                <button className="button button--primary" onClick={openIde}>
+                  Try again
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="host">
+    <div className="host host--console">
       <a className="host__skip" href="#host-main">
         Skip to room controls
       </a>
@@ -403,6 +425,8 @@ export function HostApp() {
         </div>
 
         <div className="host__bar-right">
+          <ThemeToggle />
+            {dashboard}
           {info && info.isDefaultRoom === false ? (
             <button
               className="button button--ghost button--small"
@@ -458,6 +482,14 @@ export function HostApp() {
       ) : null}
 
       <main className="host__main" id="host-main">
+        {info?.localGuestOrigin && <section className="host-start" aria-label="CodePair account">
+          <div className="host-start__options">
+            <article><Icon name="user" size={24} /><h2>CodePair account</h2>
+              <a className="button button--ghost" href={new URL('/account?view=github', info.localGuestOrigin).href}>GitHub Account</a>
+            </article>
+          </div>
+        </section>}
+
         <div className="host__grid">
         <section className="host__col" aria-labelledby="host-pending">
           <div className="host__col-head">
@@ -835,7 +867,7 @@ function HostGate({ onConnect, error }: { onConnect: (token: string) => void; er
           <span className="hostGate__mark">
             <PairMark size={28} />
           </span>
-          <span className="hostGate__wordmark">CodePair</span>
+          <span className="hostGate__wordmark">CodePair</span><ThemeToggle />
         </div>
         <p className="hostGate__eyebrow">Host console</p>
         <h1 className="hostGate__title">Open the control room.</h1>
@@ -870,7 +902,7 @@ function HostGate({ onConnect, error }: { onConnect: (token: string) => void; er
             Open console
           </button>
         </form>
-        <p className="hostGate__note">Loopback only · the guest app never exposes this listener.</p>
+        <p className="hostGate__note">Host access is separate from GitHub sign-in. Use the private startup link or return to the tab where you opened it.</p>
       </section>
     </div>
   );

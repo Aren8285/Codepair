@@ -1,13 +1,31 @@
+import { ThemeToggle } from '../ThemeToggle';
 import { useState, type FormEvent } from 'react';
-import { parseAccessInput } from '../lib/token';
+import { accessLinkFromInput, parseAccessInput } from '../lib/token';
 import { Icon, PairMark } from './Icon';
 
-export function TokenGate({ onConnect, error }: { onConnect: (token: string) => void; error?: string }) {
+export function TokenGate({
+  onConnect,
+  error,
+}: {
+  onConnect: (token: string) => void;
+  error?: string;
+}) {
   const [value, setValue] = useState('');
   const [localError, setLocalError] = useState('');
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    const link = accessLinkFromInput(value);
+    if (link) {
+      const target = new URL(link);
+      if (target.origin === window.location.origin && target.pathname === window.location.pathname && target.search === window.location.search) {
+        window.history.replaceState(null, '', link);
+        window.location.reload();
+      } else {
+        window.location.assign(link);
+      }
+      return;
+    }
     const token = parseAccessInput(value);
     if (!token) {
       setLocalError('Paste the access link or the 43-character token from the host.');
@@ -26,16 +44,9 @@ export function TokenGate({ onConnect, error }: { onConnect: (token: string) => 
           </span>
           <span>CodePair</span>
         </div>
-        <p className="gate__eyebrow">Local-first collaborative IDE</p>
-        <h1 className="gate__headline">
-          Your project,
-          <br />
-          within reach.
-        </h1>
-        <p className="gate__lede">
-          A direct, local-first coding environment. Files, editor and terminal stay on the host machine;
-          this browser is just the window.
-        </p>
+        <p className="gate__eyebrow">CodePair sessions</p>
+        <h1 className="gate__headline">Join a room</h1>
+        <p className="gate__lede">Paste the link or access token your host shared with you.</p>
         <ul className="gate__points">
           <li>
             <Icon name="lock" size={15} />
@@ -54,6 +65,7 @@ export function TokenGate({ onConnect, error }: { onConnect: (token: string) => 
       </section>
 
       <section className="gate__panel" aria-labelledby="gate-title">
+        <ThemeToggle />
         <p className="gate__panel-eyebrow">Access</p>
         <h2 id="gate-title">Open your session</h2>
         <p className="gate__panel-lede">Paste the access link from your host, or the token printed in its terminal.</p>
@@ -86,6 +98,9 @@ export function TokenGate({ onConnect, error }: { onConnect: (token: string) => 
           </button>
         </form>
         <p className="gate__note">The token stays in this tab. Closing it, or stopping the host, revokes your access.</p>
+        <nav className="gate__account-links" aria-label="CodePair account">
+            <a href="/signup">Create account</a><a href="/login">Sign in</a><a href="/account">My account</a><a href="/discover">Find collaborators</a>
+        </nav>
         <p className="gate__version">Local-first · v0.9.0</p>
       </section>
     </div>

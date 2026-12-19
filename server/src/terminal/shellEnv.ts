@@ -8,7 +8,7 @@ export interface ShellSetup {
   args: string[];
   env: Record<string, string>;
   rcDir: string;
-  shellName: 'zsh' | 'bash' | 'sh';
+  shellName: 'zsh' | 'bash' | 'sh' | 'cmd';
 }
 
 /**
@@ -19,6 +19,24 @@ export interface ShellSetup {
 export function createShellSetup(projectRoot: string): ShellSetup {
   const rcDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codepair-shell-'));
   fs.chmodSync(rcDir, 0o700);
+  if (process.platform === 'win32') {
+    // ConPTY needs a native shell, a system directory and a user profile.
+    // Pass an explicit allowlist so the server's secrets stay out of the PTY.
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+    const shell = path.join(systemRoot, 'System32', 'cmd.exe');
+    const env: Record<string,string> = {
+      SystemRoot: systemRoot, WINDIR: systemRoot, ComSpec: shell,
+      PATH: process.env.PATH || path.dirname(shell),
+      PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+      USERPROFILE: os.homedir(), HOME: os.homedir(), TEMP: os.tmpdir(), TMP: os.tmpdir(),
+      TERM: 'xterm-256color', COLORTERM: 'truecolor', CODE_PAIR_ROOT: projectRoot,
+    };
+    for (const key of ['APPDATA','LOCALAPPDATA','USERNAME','ProgramFiles','ProgramData','SystemDrive']) {
+      const value = process.env[key];
+      if (value) env[key] = value;
+    }
+    return {shell, shellName:'cmd', args:['/d'], env, rcDir};
+  }
   const shell = chooseShell();
   const shellName = detectShell(shell);
   const root = shellSingleQuote(projectRoot);

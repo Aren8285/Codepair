@@ -1,3 +1,4 @@
+import { currentMode, useMode } from '../ThemeToggle';
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -6,6 +7,40 @@ import '@xterm/xterm/css/xterm.css';
 import { Icon } from './Icon';
 import { currentConnectionId } from '../lib/connection';
 import { websocketProtocols } from '../lib/oidc';
+
+const themes = {
+  light: {
+    background: '#fffdf9', foreground: '#302329', cursor: '#9b3549',
+    cursorAccent: '#fffdf9', selectionBackground: '#ffc7a7',
+    black: '#302329', red: '#a42539', green: '#426022', yellow: '#805007',
+    blue: '#315689', magenta: '#843c72', cyan: '#24616c', white: '#59434a',
+    brightBlack: '#705b60', brightRed: '#af3347', brightGreen: '#496813', brightYellow: '#925322',
+    brightBlue: '#386297', brightMagenta: '#953b76', brightCyan: '#236675', brightWhite: '#302329',
+  },
+  dark: {
+        background: '#19171d',
+        foreground: '#fff7ec',
+        cursor: '#f08787',
+        cursorAccent: '#311e25',
+        selectionBackground: '#63454d',
+        black: '#26232a',
+        red: '#ff9b9e',
+        green: '#cbdf91',
+        yellow: '#ffc7a7',
+        blue: '#f08787',
+        magenta: '#e59ad8',
+        cyan: '#a8dce5',
+        white: '#fff7ec',
+        brightBlack: '#c2b7b6',
+        brightRed: '#ffb3b3',
+        brightGreen: '#9fe6b5',
+        brightYellow: '#ffd3a3',
+        brightBlue: '#ffc7a7',
+        brightMagenta: '#f3c1e8',
+        brightCyan: '#a3e0f5',
+        brightWhite: '#fff7ec',
+      },
+};
 
 type TerminalStatus = 'connecting' | 'ready' | 'exited' | 'offline';
 
@@ -19,6 +54,7 @@ interface TerminalPanelProps {
 
 export function TerminalPanel({ token, roomId, rootName, onClose, onToast }: TerminalPanelProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const mode = useMode();
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -34,29 +70,7 @@ export function TerminalPanel({ token, roomId, rootName, onClose, onToast }: Ter
     if (!host) return;
 
     const term = new Terminal({
-      theme: {
-        background: '#080f16',
-        foreground: '#dbe3ee',
-        cursor: '#7c8cf8',
-        cursorAccent: '#08111a',
-        selectionBackground: '#2b3f5a',
-        black: '#0b131c',
-        red: '#f28f8f',
-        green: '#6fd08c',
-        yellow: '#f2b880',
-        blue: '#7c8cf8',
-        magenta: '#e59ad8',
-        cyan: '#76c7e8',
-        white: '#dbe3ee',
-        brightBlack: '#5b6b80',
-        brightRed: '#ffb3b3',
-        brightGreen: '#9fe6b5',
-        brightYellow: '#ffd3a3',
-        brightBlue: '#aab6ff',
-        brightMagenta: '#f3c1e8',
-        brightCyan: '#a3e0f5',
-        brightWhite: '#f4f8fd',
-      },
+      theme: themes[currentMode()],
       fontFamily: "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
       fontSize: 12.5,
       lineHeight: 1.35,
@@ -175,6 +189,10 @@ export function TerminalPanel({ token, roomId, rootName, onClose, onToast }: Ter
     // The terminal is tied to the panel's lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, roomId]);
+
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.theme = themes[mode];
+  }, [mode]);
 
   const label = status === 'ready' ? 'Connected' : status === 'connecting' ? 'Connecting' : status === 'exited' ? 'Exited' : 'Offline';
 

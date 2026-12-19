@@ -22,6 +22,35 @@ function connect(ctx: TestServer, file: string): Promise<TestDocClient> {
 }
 
 describe('Yjs collaboration', () => {
+  it.each(['\r\n', '\r', '\n'])('shares LF positions while preserving %j on disk', async eol => {
+    const content = ['# document', '', 'third line', 'fourth line', ''].join(eol);
+    current = await startTestServer({ files: { 'windows.md': content } });
+    const first = await connect(current, 'windows.md'); const second = await connect(current, 'windows.md');
+    const shared = content.replace(/\r\n?/g, '\n');
+    expect(first.text.toString()).toBe(shared); expect(second.text.toString()).toBe(shared);
+    await new Promise(resolve => setTimeout(resolve, 75));
+    expect(fs.readFileSync(path.join(current.root, 'windows.md'), 'utf8')).toBe(content);
+    const index = shared.indexOf('fourth'); first.text.insert(index, 'edited ');
+    const expected = shared.replace('fourth', 'edited fourth');
+    await waitFor(() => second.text.toString() === expected, 5000, 'matching offsets');
+    await waitFor(() => fs.readFileSync(path.join(current!.root, 'windows.md'), 'utf8') === expected.replace(/\n/g, eol), 5000, 'original disk line endings');
+  });
+
+  it('normalizes external CRLF edits without introducing a false save conflict', async () => {
+    current = await startTestServer({ files: { 'external.md': 'base\r\n\r\nlast\r\n' } });
+    const first = await connect(current, 'external.md'); const second = await connect(current, 'external.md');
+    const file = path.join(current.root, 'external.md');
+    await fsp.writeFile(file, 'external\r\n\r\nlast\r\n');
+    await waitFor(() => first.text.toString() === 'external\n\nlast\n' && second.text.toString() === first.text.toString(), 6000, 'external CRLF sync');
+    expect(first.metas.some(meta => meta.type === 'external' && meta.conflict === true)).toBe(false);
+    first.text.insert(first.text.toString().indexOf('last'), 'new ');
+    await waitFor(() => fs.readFileSync(file, 'utf8') === 'external\r\n\r\nnew last\r\n', 5000, 'CRLF persistence');
+    await fsp.writeFile(file, 'unix\n\nlast\n');
+    await waitFor(() => first.text.toString() === 'unix\n\nlast\n', 6000, 'external LF switch');
+    first.text.insert(first.text.length, 'tail\n');
+    await waitFor(() => fs.readFileSync(file, 'utf8') === 'unix\n\nlast\ntail\n', 5000, 'LF persistence');
+  });
+
   it('converges concurrent edits without losing either side and persists them', async () => {
     current = await startTestServer({ files: { 'notes.md': 'hello\n' } });
     const first = await connect(current, 'notes.md');

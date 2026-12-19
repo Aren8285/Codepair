@@ -297,6 +297,7 @@ describe('path access policy', () => {
         '.git/config',
         '*.kdbx',
         'credentials.json',
+        'accounts.sqlite3*',
         '.docker/config.json',
       ]);
       expect(DEFAULT_SECRET_RULES.every((rule) => rule.access === 'hidden')).toBe(true);
@@ -427,9 +428,13 @@ describe('path access policy', () => {
       expect(hidden.text).toBe(missing.text);
     });
 
-    it('hides a visible-named symlink that points at a secret', async () => {
+    it('hides a visible-named symlink that points at a secret', async ({skip}) => {
       current = await startTestServer({ files: { '.env': 'SECRET=1\n', 'README.md': '# hi\n' } });
-      fs.symlinkSync(path.join(current.root, '.env'), path.join(current.root, 'notes.txt'));
+      try { fs.symlinkSync(path.join(current.root, '.env'), path.join(current.root, 'notes.txt')); }
+      catch (error) {
+        if (process.platform==='win32' && (error as NodeJS.ErrnoException).code==='EPERM') return skip();
+        throw error;
+      }
       fs.symlinkSync(path.join(current.root, 'README.md'), path.join(current.root, 'readme-link.txt'));
 
       const root = await treeAs('owner');
@@ -486,7 +491,7 @@ describe('path access policy', () => {
     it('refuses mutations that reach a hidden directory through a symlinked ancestor', async () => {
       current = await startTestServer({ files: { 'x.txt': 'x\n' } });
       fs.mkdirSync(path.join(current.root, '.ssh'), { recursive: true });
-      fs.symlinkSync(path.join(current.root, '.ssh'), path.join(current.root, 'link'), 'dir');
+      fs.symlinkSync(path.join(current.root, '.ssh'), path.join(current.root, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
 
       const create = await readJson(
         await current.requestAs('owner', '/api/files', {

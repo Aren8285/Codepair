@@ -21,6 +21,11 @@ const HEARTBEAT_MS = 30_000;
 const DISK_POLL_MS = 1_000;
 const WS_OPEN = 1;
 
+// Monaco normalizes all model newlines to its configured EOL. Shared offsets
+// must therefore use LF on every platform; disk formatting is preserved separately.
+const editorText = (content: string) => content.replace(/\r\n?/g, '\n');
+const diskLineEnding = (content: string) => content.match(/\r\n|\r|\n/)?.[0] ?? '\n';
+
 /** Identity of the file on disk, used to notice writes we did not make. */
 interface DiskSignature {
   ino: number;
@@ -315,6 +320,7 @@ export class DocSession {
   private readonly connections = new Set<DocConnection>();
   private readonly options: SessionOptions;
   private lastPersisted: string;
+  private lineEnding: string;
   private lastKnownChars: number;
   private diskSignature: DiskSignature | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
@@ -340,10 +346,12 @@ export class DocSession {
     this.text = this.doc.getText('content');
     this.awareness = new awarenessProtocol.Awareness(this.doc);
     this.lastPersisted = initialContent;
-    this.lastKnownChars = initialContent.length;
+    this.lineEnding = diskLineEnding(initialContent);
+    const sharedContent = editorText(initialContent);
+    this.lastKnownChars = sharedContent.length;
 
     this.doc.transact(() => {
-      if (initialContent.length > 0) this.text.insert(0, initialContent);
+      if (sharedContent.length > 0) this.text.insert(0, sharedContent);
     }, INIT_ORIGIN);
 
     this.doc.on('update', this.onDocUpdate);
@@ -412,7 +420,7 @@ export class DocSession {
         this.diskSignature = signature;
         return;
       }
-      const editor = this.text.toString();
+      const editor = this.contentForDisk();
       if (editor !== this.lastPersisted) {
         // Local edits have not reached disk yet and the Host copy differs from
         // what this session last wrote. Keep both copies and tell the clients
@@ -427,9 +435,11 @@ export class DocSession {
         });
         return;
       }
+      this.lineEnding = diskLineEnding(content);
+      const sharedContent = editorText(content);
       this.doc.transact(() => {
         if (this.text.length > 0) this.text.delete(0, this.text.length);
-        if (content.length > 0) this.text.insert(0, content);
+        if (sharedContent.length > 0) this.text.insert(0, sharedContent);
       }, EXTERNAL_ORIGIN);
       this.lastPersisted = content;
       this.lastKnownChars = this.text.length;
@@ -595,7 +605,7 @@ export class DocSession {
     this.stopDiskPoll();
     let failure: string | undefined;
     if (persist) {
-      if (this.conflicted && this.text.toString() !== this.lastPersisted) {
+      if (this.conflicted && this.contentForDisk() !== this.lastPersisted) {
         // The Host's copy changed behind this session while it had unsaved
         // edits. Never overwrite their file, and never drop the edits silently.
         this.options.logger.warn(
@@ -677,7 +687,7 @@ export class DocSession {
     });
     if (origin === EXTERNAL_ORIGIN) {
       // Content came *from* the disk; remember it as saved and never write it back.
-      this.lastPersisted = this.text.toString();
+      this.lastPersisted = this.contentForDisk();
     }
     // Broadcast immediately, debounce only the disk write.
     const encoder = encoding.createEncoder();
@@ -800,9 +810,14 @@ export class DocSession {
     }
   }
 
+  private contentForDisk(): string {
+    const content = editorText(this.text.toString());
+    return this.lineEnding === '\n' ? content : content.replace(/\n/g, this.lineEnding);
+  }
+
   private persist(): Promise<void> {
     this.writeChain = this.writeChain.then(async () => {
-      const content = this.text.toString();
+      const content = this.contentForDisk();
       if (content === this.lastPersisted) return;
       try {
         await atomicWriteFile(this.absolutePath, content);
